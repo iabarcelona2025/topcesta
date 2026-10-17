@@ -338,8 +338,8 @@
   function renderBasketBadge() {
     const n = basketUnits();
     const el = $('#basketCount');
-    el.hidden = n === 0;
     el.textContent = n;
+    el.classList.toggle('is-visible', n > 0);
   }
 
   function renderBasketView() {
@@ -581,13 +581,16 @@
   }
 
   /* ---------- Ajustes (proxy en vivo) ---------- */
+  function openModal(id) { $('#' + id).classList.add('is-open'); }
+  function closeModal(id) { $('#' + id).classList.remove('is-open'); }
+
   function openSettings() {
     const s = PriceSource.getSettings();
     $('#proxyInput').value = s.proxyBase || '';
     $('#liveEnabledInput').checked = !!s.liveEnabled;
     $('#proxyTestMsg').textContent = '';
     $('#proxyTestMsg').className = 'field-msg';
-    $('#settingsModal').hidden = false;
+    openModal('settingsModal');
   }
 
   function saveSettingsModal() {
@@ -599,7 +602,7 @@
       return;
     }
     PriceSource.updateSettings({ proxyBase: base, liveEnabled: $('#liveEnabledInput').checked });
-    $('#settingsModal').hidden = true;
+    closeModal('settingsModal');
     state.lastProductResult = null;
     state.lastBasketResult = null;
     updateDataPill();
@@ -622,7 +625,7 @@
   let scanActive = false;
 
   function openScan() {
-    $('#scanModal').hidden = false;
+    openModal('scanModal');
     $('#eanInput').value = '';
     $('#scanStatus').textContent = '';
     startCamera();
@@ -630,7 +633,7 @@
 
   function closeScan() {
     stopCamera();
-    $('#scanModal').hidden = true;
+    closeModal('scanModal');
   }
 
   function stopCamera() {
@@ -739,15 +742,21 @@
 
     $$('[data-close]').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.close;
-      $('#' + id).hidden = true;
+      closeModal(id);
       if (id === 'scanModal') stopCamera();
     }));
     $$('.modal-backdrop').forEach(m => m.addEventListener('click', e => {
-      if (e.target === m) { m.hidden = true; if (m.id === 'scanModal') stopCamera(); }
+      if (e.target === m) {
+        m.classList.remove('is-open');
+        if (m.id === 'scanModal') stopCamera();
+      }
     }));
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
-        $$('.modal-backdrop').forEach(m => { if (!m.hidden) { m.hidden = true; if (m.id === 'scanModal') stopCamera(); } });
+        $$('.modal-backdrop.is-open').forEach(m => {
+          m.classList.remove('is-open');
+          if (m.id === 'scanModal') stopCamera();
+        });
       }
     });
 

@@ -22,6 +22,7 @@
   --good-border: #9fdcc0;
   --bad: #b42318;
   --bad-soft: #fdeceb;
+  --bad-border: #ecc8c4;
   --warn: #b54708;
   --warn-soft: #fef3e2;
   --warn-border: #f5cf8e;
@@ -48,6 +49,7 @@
   --good-border: #1f5843;
   --bad: #ff8a80;
   --bad-soft: #2b1517;
+  --bad-border: #5c3230;
   --warn: #fbbf24;
   --warn-soft: #2a2110;
   --warn-border: #5c4718;
@@ -58,6 +60,8 @@
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
+/* El atributo hidden siempre gana a cualquier display (modales, badges, vistas) */
+[hidden] { display: none !important; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
@@ -84,11 +88,12 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 /* ---------- Cabecera ---------- */
 .topbar {
   position: sticky; top: 0; z-index: 40;
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  background: rgba(255, 255, 255, .82);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
+[data-theme="dark"] .topbar { background: rgba(14, 17, 22, .82); }
 .topbar-inner {
   max-width: 1100px; margin: 0 auto; padding: 12px 20px;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -144,10 +149,11 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
 
 .btn-basket .count {
+  display: none; /* se muestra solo con .is-visible (cesta con unidades) */
   min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px;
   background: rgba(255, 255, 255, .28); font-size: 12.5px;
-  display: inline-flex; align-items: center; justify-content: center;
 }
+.btn-basket .count.is-visible { display: inline-flex; align-items: center; justify-content: center; }
 [data-theme="dark"] .btn-basket .count { background: rgba(11, 18, 32, .22); }
 
 /* ---------- Hero / búsqueda ---------- */
@@ -250,7 +256,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
   font-size: 11px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
   border-radius: 999px; padding: 4px 10px;
 }
-.tag-fab { background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+.tag-fab { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(37, 99, 235, .35); }
+[data-theme="dark"] .tag-fab { border-color: rgba(110, 168, 254, .4); }
 .tag-mdd { background: var(--good-soft); color: var(--good); border: 1px solid var(--good-border); }
 .product-head h2 { margin: 0; font-size: clamp(20px, 3vw, 27px); letter-spacing: -.02em; line-height: 1.2; }
 .ph-brand { color: var(--text-2); margin: 6px 0 4px; font-size: 15.5px; }
@@ -291,7 +298,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .pr-flag { font-size: 10.5px; font-weight: 800; letter-spacing: .06em; border-radius: 6px; padding: 3px 8px; }
 .pr-flag.best { background: var(--good); color: #fff; }
 [data-theme="dark"] .pr-flag.best { color: #0b1220; }
-.pr-flag.worst { background: var(--bad-soft); color: var(--bad); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); }
+.pr-flag.worst { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad-border); }
 .src-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; }
 .src-dot.demo { background: var(--warn); }
 .src-dot.live { background: var(--good); }
@@ -446,8 +453,10 @@ table.matrix { border-collapse: collapse; width: 100%; min-width: 860px; font-si
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 60;
   background: rgba(8, 12, 20, .55); backdrop-filter: blur(3px);
-  display: flex; align-items: center; justify-content: center; padding: 20px;
+  display: none; /* cerrado por defecto: nada de pop-ups al cargar */
+  align-items: center; justify-content: center; padding: 20px;
 }
+.modal-backdrop.is-open { display: flex; }
 .modal {
   background: var(--card); border: 1px solid var(--border); border-radius: 18px;
   box-shadow: var(--shadow-lg); width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
