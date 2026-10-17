@@ -10,14 +10,13 @@
 
 ## Ejecutar
 
-Es una web estática sin dependencias: sirve la carpeta con cualquier servidor HTTP.
+Es una web estática sin dependencias. Usa el servidor incluido (envía cabeceras anti-caché para que siempre se sirva la última versión):
 
 ```bash
-python3 -m http.server 8080 --bind 0.0.0.0
-# o: npx serve .
+python3 server.py 8080
 ```
 
-Abre `http://localhost:8080`.
+Abre `http://localhost:8080`. (Alternativa: `python3 -m http.server 8080`, aunque sin cabeceras anti-caché el navegador puede quedarse con versiones antiguas de CSS/JS.)
 
 ## Datos en vivo: transparencia total
 

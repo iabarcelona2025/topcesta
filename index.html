@@ -6,7 +6,15 @@
   <title>CestaViva · Comparador de precios de la cesta de la compra en España</title>
   <meta name="description" content="Comparador de precios en vivo de la cesta de la compra entre Mercadona, Carrefour, Lidl, Aldi, Alcampo, Consum, Dia y El Corte Inglés. Homologación estricta de marcas y marcas blancas, y optimización del ahorro.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%92%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/styles.css">
+  <link rel="stylesheet" href="css/styles.css?v=3">
+  <style>
+    /* CSS critico anti-pop-up: los modales NUNCA se muestran al cargar,
+       aunque la hoja externa no cargue o llegue una version antigua de cache. */
+    .modal-backdrop { display: none !important; }
+    .modal-backdrop.is-open { display: flex !important; }
+    .btn-basket .count { display: none !important; }
+    .btn-basket .count.is-visible { display: inline-flex !important; }
+  </style>
 </head>
 <body>
 
@@ -189,9 +197,9 @@
 
   <div class="toast" id="toast" hidden></div>
 
-  <script src="js/data.js"></script>
-  <script src="js/live.js"></script>
-  <script src="js/engine.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/data.js?v=3"></script>
+  <script src="js/live.js?v=3"></script>
+  <script src="js/engine.js?v=3"></script>
+  <script src="js/app.js?v=3"></script>
 </body>
 </html>
