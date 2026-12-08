@@ -62,14 +62,15 @@ export default {
     const chainId = url.pathname.replace(/^\/+|\/+$/g, '');
     if (!ENDPOINTS[chainId]) return json({ error: 'cadena no soportada: ' + chainId }, 404);
 
-    const ean    = url.searchParams.get('ean') || '';
-    const q      = url.searchParams.get('q') || '';
-    const format = url.searchParams.get('format') || '';
-    const brand  = url.searchParams.get('brand') || '';
+    const ean    = (url.searchParams.get('ean') || '').trim();
+    const q      = (url.searchParams.get('q') || '').trim();
+    const format = (url.searchParams.get('format') || '').trim();
+    const brand  = (url.searchParams.get('brand') || '').trim();
+    const wh     = (url.searchParams.get('wh') || 'bcn1').trim();
 
     try {
       // ── Conector Mercadona (ejemplo funcional de referencia) ──
-      if (chainId === 'mercadona') return await searchMercadona(q, format, brand);
+      if (chainId === 'mercadona') return await searchMercadona({ ean, query: q, format, brand, wh });
 
       // ── Resto de cadenas ──
       // Implementa aquí un conector por cadena. Esqueleto:
@@ -89,46 +90,78 @@ export default {
 };
 
 /* ---------- Conector Mercadona: búsqueda por categorías ---------- */
-async function searchMercadona(query, format, brand) {
-  const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const terms = norm(query).split(/\s+/).filter(Boolean);
+async function searchMercadona({ ean, query, format, brand, wh }) {
+  const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const terms = norm(query).split(/\s+/).filter(t => t.length >= 2);
+  const qs = `?lang=es&wh=${encodeURIComponent(wh || 'bcn1')}`;
 
   // 1) Árbol de categorías
-  const catsRes = await fetch(ENDPOINTS.mercadona.search, { headers: { 'Accept': 'application/json' } });
+  const catsRes = await fetch(ENDPOINTS.mercadona.search + qs, { headers: { 'Accept': 'application/json' } });
   if (!catsRes.ok) return json({ found: false, error: 'categories ' + catsRes.status });
   const cats = await catsRes.json();
 
-  // 2) Recorrer subcategorías buscando coincidencia de título
-  const queue = [];
-  (cats.results || []).forEach(c => (c.categories || []).forEach(sc => {
-    (sc.categories || [sc]).forEach(leaf => queue.push(leaf.id));
-  }));
-
-  for (const catId of queue.slice(0, 60)) {
-    const res = await fetch(ENDPOINTS.mercadona.search + catId + '/', { headers: { 'Accept': 'application/json' } });
-    if (!res.ok) continue;
-    const data = await res.json();
-    const products = [];
-    (data.categories || []).forEach(c => (c.products || []).forEach(p => products.push(p)));
-    for (const p of products) {
-      const title = norm(p.display_name || '');
-      const all = terms.every(t => title.includes(t)) || (ean && p.ean === ean);
-      if (!all) continue;
-      const price = p.price_instructions && p.price_instructions.unit_price;
-      if (typeof price !== 'number') continue;
-      // Homologación estricta de formato: comprobar packaging
-      // (p. ej. "220 g") contra el formato solicitado.
-      const packaging = norm(p.packaging || '');
-      const fmtOK = !format || packaging.includes(norm(format).replace(/\s/g, ''));
-      if (!fmtOK) continue;
-      return json({
-        found: true,
-        title: p.display_name,
-        brand: brand || null,
-        price,
-        unit: p.packaging || null,
-        url: 'https://tienda.mercadona.es/product/' + p.slug
+  // 2) Priorizar subcategorías cuyo nombre coincida con términos de la búsqueda
+  const leaves = [];
+  (cats.results || []).forEach(c => {
+    const parentName = norm(c.name || '');
+    (c.categories || []).forEach(sc => {
+      const subName = norm(sc.name || '');
+      const children = sc.categories && sc.categories.length ? sc.categories : [sc];
+      children.forEach(leaf => {
+        const text = parentName + ' ' + subName + ' ' + norm(leaf.name || '');
+        const score = terms.reduce((acc, t) => acc + (text.includes(t) ? 1 : 0), 0);
+        leaves.push({ id: leaf.id, score });
       });
+    });
+  });
+  leaves.sort((a, b) => b.score - a.score);
+
+  // Máximo 30 subrequests en lotes de 6 para respetar el límite de Cloudflare Workers y el timeout
+  const selected = leaves.slice(0, 30);
+  const compactFmt = norm(format).replace(/[,]/g, '.').replace(/\s+/g, '');
+
+  for (let i = 0; i < selected.length; i += 6) {
+    const batch = selected.slice(i, i + 6);
+    const responses = await Promise.all(batch.map(async item => {
+      try {
+        const res = await fetch(`${ENDPOINTS.mercadona.search}${item.id}/${qs}`, { headers: { 'Accept': 'application/json' } });
+        return res.ok ? await res.json() : null;
+      } catch {
+        return null;
+      }
+    }));
+
+    for (const data of responses) {
+      if (!data) continue;
+      const products = [];
+      (data.categories || []).forEach(c => (c.products || []).forEach(p => products.push(p)));
+      for (const p of products) {
+        const title = norm(p.display_name || '');
+        const byEan = Boolean(ean && String(p.ean || '') === ean);
+        const byTerms = terms.length > 0 && terms.every(t => title.includes(t));
+        if (!byEan && !byTerms) continue;
+
+        const rawPrice = p.price_instructions && p.price_instructions.unit_price;
+        const price = rawPrice != null ? Number(rawPrice) : NaN;
+        if (!isFinite(price) || price <= 0) continue;
+
+        // Homologación de formato usando packaging + unit_size + size_format + título
+        const pi = p.price_instructions || {};
+        const unitDesc = [p.packaging || '', pi.unit_size != null ? String(pi.unit_size) : '', pi.size_format || '']
+          .filter(Boolean).join(' ').trim();
+        const candidateFmt = norm(unitDesc + ' ' + (p.display_name || '')).replace(/[,]/g, '.').replace(/\s+/g, '');
+        const fmtOK = !compactFmt || byEan || candidateFmt.includes(compactFmt);
+        if (!fmtOK) continue;
+
+        return json({
+          found: true,
+          title: p.display_name,
+          brand: brand || null,
+          price,
+          unit: unitDesc || p.packaging || null,
+          url: p.slug ? ('https://tienda.mercadona.es/product/' + p.id + '/' + p.slug) : 'https://tienda.mercadona.es/'
+        });
+      }
     }
   }
   return json({ found: false });

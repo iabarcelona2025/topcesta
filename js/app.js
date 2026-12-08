@@ -112,6 +112,24 @@
   }
 
   /* ---------- Búsqueda ---------- */
+  function createAdHocProduct(query, ean) {
+    const cleanEan = ean ? String(ean).replace(/\D/g, '') : '';
+    const id = 'live-' + (cleanEan || Engine.normalize(query).replace(/\s+/g, '-').slice(0, 40) || Date.now());
+    const p = {
+      id,
+      ean: cleanEan || null,
+      name: cleanEan ? ('Producto EAN ' + cleanEan) : query,
+      baseName: cleanEan ? '' : query,
+      brand: null,
+      brandType: 'fabricante',
+      category: 'Búsqueda en vivo',
+      format: 'Formato consultado en vivo',
+      adHoc: true
+    };
+    PRODUCT_BY_ID[id] = p;
+    return p;
+  }
+
   function runSearch(query) {
     const q = (query || '').trim();
     if (!q) { toast('Escribe un producto, una marca o un código EAN-13.'); return; }
@@ -119,13 +137,19 @@
     const matches = Engine.searchCatalog(q);
 
     if (matches.length === 0) {
+      if (PriceSource.isLiveConfigured()) {
+        const digits = q.replace(/\D/g, '');
+        const adHoc = createAdHocProduct(q, digits.length === 13 ? digits : '');
+        compareProduct(adHoc);
+        return;
+      }
       showView('view-product');
       $('#productResult').innerHTML = `
         <div class="empty-basket">
           <div class="big">🔍</div>
           <h3>Sin resultados para «${esc(q)}»</h3>
           <p>El catálogo de esta demo incluye ${PRODUCTS.length} productos de prueba (marcas de fabricante y genéricos de marca blanca).<br>
-          En modo EN VIVO, la búsqueda se ejecutaría contra la web oficial de cada cadena.</p>
+          Configura un <b>proxy en vivo</b> en ⚙️ para buscar cualquier producto directamente en las webs de los supermercados.</p>
         </div>`;
       return;
     }
@@ -167,24 +191,31 @@
   }
 
   /* ---------- VISTA A · Comparativa de producto único ---------- */
-  async function compareProduct(productId) {
-    const product = PRODUCT_BY_ID[productId];
+  let compareSeq = 0;
+
+  async function compareProduct(productOrId) {
+    const product = typeof productOrId === 'string' ? PRODUCT_BY_ID[productOrId] : productOrId;
     if (!product) return;
+    const reqId = ++compareSeq;
     showView('view-product');
     const box = $('#productResult');
 
-    const chainList = CHAINS.map(c => c.name).slice(0, 4).join(', ') + ' y ' + CHAINS.length + ' cadenas';
+    const extraChains = Math.max(0, CHAINS.length - 4);
+    const chainList = CHAINS.map(c => c.name).slice(0, 4).join(', ') + (extraChains ? ' y ' + extraChains + ' cadenas más' : '');
+    const isLive = PriceSource.isLiveConfigured();
     box.innerHTML = `
       <div class="loading">
         <div class="spinner" aria-hidden="true"></div>
-        <div><b>Consultando precio en vivo de ${esc(product.brand || product.baseName)}…</b></div>
-        <div class="scan-note">Interrogando la web oficial de ${esc(chainList)} · homologación estricta de formato</div>
+        <div><b>${isLive ? 'Consultando precio en vivo' : 'Cargando comparativa de referencia (DEMO)'} de ${esc(product.brand || product.baseName || product.name)}…</b></div>
+        <div class="scan-note">${isLive ? 'Interrogando la web oficial de ' + esc(chainList) : 'Comparando catálogo de referencia en ' + esc(chainList)} · homologación estricta de formato</div>
       </div>`;
 
-    // pequeña espera perceptible de consulta (en modo live, la propia petición ya tarda)
-    await new Promise(r => setTimeout(r, PriceSource.isLiveConfigured() ? 0 : 550));
+    if (!isLive) {
+      await new Promise(r => setTimeout(r, 150));
+    }
 
     const res = await Engine.resolveProduct(product);
+    if (reqId !== compareSeq) return; // descartar respuesta obsoleta
     state.lastProductResult = { sources: { live: res.ok.filter(r => r.source === 'live').length, demo: res.ok.filter(r => r.source === 'demo').length } };
     updateDataPill();
     renderProductResult(res);
@@ -199,15 +230,19 @@
       <div class="product-head">
         <div class="ph-main">
           <div class="ph-eyebrow">
-            ${isFab
-              ? '<span class="tag tag-fab">Marca de fabricante · comparativa de marca exacta</span>'
-              : '<span class="tag tag-mdd">Genérico · marca blanca homologada por cadena</span>'}
+            ${p.adHoc
+              ? '<span class="tag tag-fab">Búsqueda en vivo · consulta directa</span>'
+              : (isFab
+                ? '<span class="tag tag-fab">Marca de fabricante · comparativa de marca exacta</span>'
+                : '<span class="tag tag-mdd">Genérico · marca blanca homologada por cadena</span>')}
             <span class="tag" style="background:var(--neutral-soft);color:var(--text-2)">${esc(p.category)}</span>
           </div>
           <h2>${esc(p.name)}</h2>
-          ${isFab
-            ? `<p class="ph-brand">Marca buscada: <b>${esc(p.brand)}</b></p>`
-            : `<p class="ph-brand">Se compara la <b>marca propia equivalente</b> de cada cadena</p>`}
+          ${p.adHoc
+            ? `<p class="ph-brand">Consulta directa a través del proxy en vivo</p>`
+            : (isFab
+              ? `<p class="ph-brand">Marca buscada: <b>${esc(p.brand)}</b></p>`
+              : `<p class="ph-brand">Se compara la <b>marca propia equivalente</b> de cada cadena</p>`)}
           <div class="ph-meta">
             <span>📦 ${esc(p.format)}</span>
             ${p.ean ? `<span>barcode · EAN-13 ${esc(p.ean)}</span>` : '<span>barcode · un EAN por cadena (marca propia)</span>'}
@@ -221,14 +256,24 @@
         </div>
       </div>`;
 
-    const savingsHtml = res.best ? `
+    let savingsHtml;
+    if (!res.best) {
+      savingsHtml = `<div class="notice">Ninguna cadena del catálogo comercializa este producto con homologación estricta.</div>`;
+    } else if (res.ok.length === 1) {
+      savingsHtml = `
+      <div class="savings-callout">
+        <span class="big">${fmt(res.best.price)}</span>
+        <p>Solo <b>${esc(CHAIN_BY_ID[res.best.chainId].name)}</b> comercializa ${isFab ? 'esta marca exacta' : 'un equivalente exacto'} (1 de ${CHAINS.length} cadenas).</p>
+      </div>`;
+    } else {
+      savingsHtml = `
       <div class="savings-callout">
         <span class="big">−${fmt(res.savings)}</span>
         <p>Ahorras comprando en <b>${esc(CHAIN_BY_ID[res.best.chainId].name)}</b> frente a
         ${esc(CHAIN_BY_ID[res.worst.chainId].name)}, el más caro (${fmt(res.worst.price)} vs ${fmt(res.best.price)}) ·
         ${res.ok.length} de ${CHAINS.length} cadenas comercializan ${isFab ? 'esta marca exacta' : 'un equivalente exacto'}.</p>
-      </div>` : `
-      <div class="notice">Ninguna cadena del catálogo comercializa este producto con homologación estricta.</div>`;
+      </div>`;
+    }
 
     const maxPrice = res.ok.length ? res.ok[res.ok.length - 1].price : 1;
     const rows = res.ok.map((r, i) => {
@@ -317,6 +362,7 @@
     const found = state.basket.find(it => it.productId === productId);
     if (found) found.qty++;
     else state.basket.push({ productId, qty: 1 });
+    state.lastBasketResult = null;
     saveBasket();
     renderBasketBadge();
     if (!$('#view-basket').hidden) renderBasketView();
@@ -326,12 +372,14 @@
     const it = state.basket.find(i => i.productId === productId);
     if (!it) return;
     it.qty = Math.max(1, Math.min(99, qty | 0 || 1));
+    state.lastBasketResult = null;
     saveBasket(); renderBasketBadge();
     if (!$('#view-basket').hidden) renderBasketView();
   }
 
   function removeItem(productId) {
     state.basket = state.basket.filter(i => i.productId !== productId);
+    state.lastBasketResult = null;
     saveBasket(); renderBasketBadge(); renderBasketView();
   }
 
@@ -365,7 +413,7 @@
       <div class="basket-item">
         <div class="bi-main">
           <div class="bi-title">${esc(p.name)}</div>
-          <div class="bi-sub">${p.brandType === 'fabricante' ? esc(p.brand) + ' · ' : 'Marca blanca homologada · '}${esc(p.format)} · ${esc(p.category)}</div>
+          <div class="bi-sub">${p.brandType === 'fabricante' ? (p.brand ? esc(p.brand) + ' · ' : '') : 'Marca blanca homologada · '}${esc(p.format)} · ${esc(p.category)}</div>
         </div>
         <div class="bi-controls">
           <div class="qty">
@@ -396,7 +444,9 @@
     $$('[data-dec]', box).forEach(b => b.addEventListener('click', () => setQty(b.dataset.dec, (state.basket.find(i => i.productId === b.dataset.dec) || {}).qty - 1)));
     $$('[data-del]', box).forEach(b => b.addEventListener('click', () => removeItem(b.dataset.del)));
     $('#clearBasket').addEventListener('click', () => {
-      state.basket = []; saveBasket(); renderBasketBadge(); renderBasketView();
+      state.basket = [];
+      state.lastBasketResult = null;
+      saveBasket(); renderBasketBadge(); renderBasketView();
       toast('Cesta vaciada.');
     });
     $('#compareBasket').addEventListener('click', compareBasket);
@@ -407,13 +457,16 @@
   async function compareBasket() {
     if (!state.basket.length) { toast('Añade primero productos a la cesta.'); return; }
     const box = $('#basketResult');
+    const isLive = PriceSource.isLiveConfigured();
     box.innerHTML = `
       <div class="loading">
         <div class="spinner" aria-hidden="true"></div>
-        <div><b>Consultando precios en vivo de la cesta completa…</b></div>
+        <div><b>${isLive ? 'Consultando precios en vivo de la cesta completa…' : 'Calculando comparativa de referencia (DEMO)…'}</b></div>
         <div class="scan-note">Comparando ${state.basket.length} productos en ${CHAINS.length} cadenas con homologación estricta</div>
       </div>`;
-    await new Promise(r => setTimeout(r, PriceSource.isLiveConfigured() ? 0 : 700));
+    if (!isLive) {
+      await new Promise(r => setTimeout(r, 150));
+    }
 
     const res = await Engine.computeBasket(state.basket);
     state.lastBasketResult = res;
@@ -432,6 +485,17 @@
     const expensiveChain = res.expensive ? CHAIN_BY_ID[res.expensive.chainId] : null;
     const nProducts = res.lines.length;
     const fullCoverage = winner && winner.count === nProducts;
+    const qtyById = {};
+    res.lines.forEach(l => { qtyById[l.product.id] = l.qty; });
+
+    if (!winner || !winnerChain) {
+      box.innerHTML = `
+        <div class="notice" style="margin-top:16px">
+          Ninguna cadena tiene disponibles los productos de tu cesta con homologación estricta.
+          Revisa los artículos o comprueba la conexión del proxy en ⚙️.
+        </div>`;
+      return;
+    }
 
     /* Resumen */
     const summary = `
@@ -446,12 +510,12 @@
           <div class="summary-total">${fmt(winner.total)}</div>
           <p class="summary-sub">
             Total de la cesta con ${winner.count} de ${nProducts} productos comparados
-            (${res.totalUnits} uds.).${fullCoverage ? ' ✅ Cobertura completa.' : ' ⚠️ Algunos artículos no están disponibles en ninguna cadena con cobertura máxima.'}
+            (${res.totalUnits} uds.).${fullCoverage ? ' ✅ Cobertura completa.' : ' ⚠️ Ninguna cadena cubre todos los artículos.'}
           </p>
         </div>
         <div class="summary-card secondary">
           <div class="kpi"><span class="k">Cesta más cara</span>
-            <span class="v bad">${expensiveChain ? fmt(expensiveChain.total) + ' · ' + esc(expensiveChain.name) : '—'}</span></div>
+            <span class="v bad">${res.expensive && expensiveChain ? fmt(res.expensive.total) + ' · ' + esc(expensiveChain.name) : '—'}</span></div>
           <div class="kpi"><span class="k">Ahorro comprando en el ganador</span>
             <span class="v good">${res.savings > 0 ? '−' + fmt(res.savings) : '—'}</span></div>
           <div class="kpi"><span class="k">Ahorro medio por producto</span>
@@ -463,7 +527,7 @@
 
     /* Ranking */
     const ranking = `
-      <div class="section-title">Ranking de supermercados · de menor a mayor importe</div>
+      <div class="section-title">Ranking de supermercados · por cobertura y menor importe</div>
       <div class="rank-table">
         ${res.ranking.map((s, i) => {
           const chain = CHAIN_BY_ID[s.chainId];
@@ -471,7 +535,7 @@
           const partial = s.count < nProducts;
           return `
           <div class="rank-row ${isWinner ? 'is-winner' : ''}">
-            <div class="rank-pos ${i === 0 ? 'medal' : ''}">${i === 0 ? '🥇' : i + 1}</div>
+            <div class="rank-pos ${isWinner ? 'medal' : ''}">${isWinner ? '🥇' : i + 1}</div>
             <div class="pr-main">
               <div class="pr-chain">
                 <span class="chain-badge sm" style="background:${chain.color};color:${chain.textColor}">${esc(chain.initials)}</span>
@@ -492,42 +556,50 @@
     /* Cesta dividida */
     const sp = res.split;
     let splitHtml = '';
-    if (sp) {
+    if (sp && sp.usesBothStores) {
       const itemsA = sp.byStore.a.map(x => {
         const p = PRODUCT_BY_ID[x.productId];
-        return `<li><b>${esc(p.brand || p.baseName)}</b> · ${esc(p.name)} <span class="p">${fmt(x.price)}</span></li>`;
+        return `<li><b>${esc(p.brand || p.baseName || p.name)}</b> · ${esc(p.name)} <span class="p">${fmt(x.price)}</span></li>`;
       }).join('');
       const itemsB = sp.byStore.b.map(x => {
         const p = PRODUCT_BY_ID[x.productId];
-        return `<li><b>${esc(p.brand || p.baseName)}</b> · ${esc(p.name)} <span class="p">${fmt(x.price)}</span></li>`;
+        return `<li><b>${esc(p.brand || p.baseName || p.name)}</b> · ${esc(p.name)} <span class="p">${fmt(x.price)}</span></li>`;
       }).join('');
+      const subA = sp.byStore.a.reduce((s, x) => s + x.price * (qtyById[x.productId] || 1), 0);
+      const subB = sp.byStore.b.reduce((s, x) => s + x.price * (qtyById[x.productId] || 1), 0);
       const worthIt = sp.recommended;
+      let verdictHtml;
+      if (sp.gainsCoverage) {
+        verdictHtml = `Comprando en <b>${esc(sp.chainA.name)}</b> y <b>${esc(sp.chainB.name)}</b> cubres <b>${sp.coverage} de ${nProducts}</b> productos (frente a ${winner.count} en ${esc(winnerChain.name)}) por un total de <b>${fmt(sp.total)}</b>.`;
+      } else if (worthIt) {
+        verdictHtml = `Comprando en <b>${esc(sp.chainA.name)}</b> y <b>${esc(sp.chainB.name)}</b> pagas <b>${fmt(sp.total)}</b>: <b>${fmt(sp.improvement)}</b> menos que hacerlo todo en ${esc(winnerChain.name)}.`;
+      } else {
+        verdictHtml = `La mejor combinación de 2 tiendas (${esc(sp.chainA.name)} + ${esc(sp.chainB.name)}) cuesta ${fmt(sp.total)}, solo ${fmt(Math.max(0, sp.improvement || 0))} menos que el ganador único: el desplazamiento extra probablemente no compensa (umbral configurado: ${fmt(sp.threshold)}).`;
+      }
       splitHtml = `
       <div class="section-title">Estrategia de cesta dividida · ahorro inteligente</div>
       <div class="split-card">
-        <h3>${worthIt ? '✔ Te compensa dividir la compra en 2 tiendas' : '✖ Dividir la compra no compensa'}</h3>
-        <div class="verdict">
-          ${worthIt
-            ? `Comprando en <b>${esc(sp.chainA.name)}</b> y <b>${esc(sp.chainB.name)}</b> pagas <b>${fmt(sp.total)}</b>: <b>${fmt(sp.improvement)}</b> menos que hacerlo todo en ${esc(winnerChain.name)}.`
-            : `La mejor combinación de 2 tiendas (${esc(sp.chainA.name)} + ${esc(sp.chainB.name)}) cuesta ${fmt(sp.total)}, solo ${fmt(Math.max(0, sp.improvement))} menos que el ganador único: el desplazamiento extra probablemente no compensa (umbral configurado: ${fmt(sp.threshold)}).`}
-        </div>
+        <h3>${worthIt ? (sp.gainsCoverage ? '✔ Dividir en 2 tiendas aumenta tu cobertura' : '✔ Te compensa dividir la compra en 2 tiendas') : '✖ Dividir la compra no compensa'}</h3>
+        <div class="verdict">${verdictHtml}</div>
         <div class="split-cols">
           <div class="split-col">
             <h4><span class="chain-badge sm" style="background:${sp.chainA.color};color:${sp.chainA.textColor}">${esc(sp.chainA.initials)}</span>${esc(sp.chainA.name)}</h4>
-            <div class="st">${sp.byStore.a.length} producto${sp.byStore.a.length !== 1 ? 's' : ''} · subtotal <b>${fmt(sp.byStore.a.reduce((s, x) => s + x.price * (state.basket.find(i => i.productId === x.productId) || { qty: 1 }).qty, 0))}</b></div>
+            <div class="st">${sp.byStore.a.length} producto${sp.byStore.a.length !== 1 ? 's' : ''} · subtotal <b>${fmt(subA)}</b></div>
             <ul>${itemsA}</ul>
           </div>
           <div class="split-col">
             <h4><span class="chain-badge sm" style="background:${sp.chainB.color};color:${sp.chainB.textColor}">${esc(sp.chainB.initials)}</span>${esc(sp.chainB.name)}</h4>
-            <div class="st">${sp.byStore.b.length} producto${sp.byStore.b.length !== 1 ? 's' : ''} · subtotal <b>${fmt(sp.byStore.b.reduce((s, x) => s + x.price * (state.basket.find(i => i.productId === x.productId) || { qty: 1 }).qty, 0))}</b></div>
+            <div class="st">${sp.byStore.b.length} producto${sp.byStore.b.length !== 1 ? 's' : ''} · subtotal <b>${fmt(subB)}</b></div>
             <ul>${itemsB}</ul>
           </div>
         </div>
         <div class="split-total">
-          <span>Total cesta dividida: <b>${fmt(sp.total)}</b> · Ahorro frente al ganador único: <b style="color:var(--good)">${sp.improvement > 0 ? '−' + fmt(sp.improvement) : '—'}</b></span>
+          <span>Total cesta dividida: <b>${fmt(sp.total)}</b> · ${sp.gainsCoverage
+            ? `Cobertura: <b style="color:var(--good)">${sp.coverage}/${nProducts} productos</b>`
+            : `Ahorro frente al ganador único: <b style="color:var(--good)">${sp.improvement > 0 ? '−' + fmt(sp.improvement) : '—'}</b>`}</span>
           <button class="btn btn-ghost btn-sm" id="recalcSplit">↻ Recalcular con precios actuales</button>
         </div>
-        <p class="split-note">La sugerencia de dividir la compra solo se recomienda si el ahorro supera ${fmt(sp.threshold)}: por debajo de ese umbral, el coste y el tiempo del segundo desplazamiento suelen superar el beneficio.</p>
+        <p class="split-note">La sugerencia de dividir la compra solo se recomienda si mejora la cobertura o si el ahorro supera ${fmt(sp.threshold)}: por debajo de ese umbral, el coste y el tiempo del segundo desplazamiento suelen superar el beneficio.</p>
       </div>`;
     }
 
@@ -610,11 +682,11 @@
   }
 
   async function testProxyFromModal() {
-    PriceSource.updateSettings({ proxyBase: $('#proxyInput').value.trim(), liveEnabled: $('#liveEnabledInput').checked });
+    const base = $('#proxyInput').value.trim();
     const m = $('#proxyTestMsg');
     m.textContent = 'Probando conexión…';
     m.className = 'field-msg';
-    const r = await PriceSource.testProxy();
+    const r = await PriceSource.testProxy(base);
     m.textContent = r.message;
     m.className = 'field-msg ' + (r.ok ? 'ok' : 'err');
   }
@@ -652,8 +724,8 @@
     const msg = $('#scanMsg');
     const video = $('#scanVideo');
     if (!('BarcodeDetector' in window)) {
-      msg.textContent = 'Este navegador no soporta detección nativa de códigos.';
-      $('#scanStatus').textContent = 'Usa la entrada manual o sube una foto del código de barras.';
+      msg.textContent = 'Este navegador (p. ej. Safari o Firefox) no soporta BarcodeDetector.';
+      $('#scanStatus').textContent = 'Introduce los 13 dígitos del código EAN manualmente abajo (en Chrome/Edge/Android también funciona la cámara y foto).';
       return;
     }
     try {
@@ -688,7 +760,7 @@
   async function scanFromFile(file) {
     const status = $('#scanStatus');
     if (!('BarcodeDetector' in window)) {
-      status.textContent = 'Este navegador no soporta lectura de códigos en imágenes.';
+      status.textContent = 'Este navegador no soporta lectura de códigos en imágenes. Introduce el EAN manualmente.';
       return;
     }
     try {
@@ -708,7 +780,17 @@
   function handleEan(ean) {
     const entry = PRODUCT_BY_EAN[ean];
     if (!entry) {
-      $('#scanStatus').textContent = 'EAN ' + ean + ': producto no identificado en el catálogo de esta demo. En modo EN VIVO se consultaría en la web de cada cadena.';
+      if (PriceSource.isLiveConfigured()) {
+        $('#scanStatus').textContent = 'EAN ' + ean + ': consultando en vivo en todas las cadenas…';
+        const adHoc = createAdHocProduct('Producto EAN ' + ean, ean);
+        setTimeout(() => {
+          closeScan();
+          toast('Consultando EAN ' + ean + ' en vivo…');
+          compareProduct(adHoc);
+        }, 400);
+        return;
+      }
+      $('#scanStatus').textContent = 'EAN ' + ean + ': producto no identificado en el catálogo de esta demo. Configura un proxy en vivo en ⚙️ para consultarlo en las cadenas.';
       return;
     }
     const p = entry.product;

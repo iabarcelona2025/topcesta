@@ -28,8 +28,8 @@ CHAINS.forEach(c => { CHAIN_BY_ID[c.id] = c; });
    Las filas marcadas "(ampliación)" complementan el mapa base del pliego. */
 const MDD_MATRIX = [
   { chainId: 'mercadona', brands: [
-    ['Hacendado', 'Alimentación'], ['Bosque Verde', 'Alimentación / delicatessen'],
-    ['Deliplus', 'Higiene y belleza'], ['Aguado', 'Limpieza y detergente (ampliación documentada)']
+    ['Hacendado', 'Alimentación'], ['Bosque Verde', 'Limpieza y droguería'],
+    ['Deliplus', 'Higiene y belleza'], ['Compy', 'Mascotas (ampliación documentada)']
   ]},
   { chainId: 'carrefour', brands: [
     ['Carrefour Classic', 'Alimentación'], ['Carrefour Eco', 'Ecológico'], ['Simpl', 'Esenciales / primer precio']

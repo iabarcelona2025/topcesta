@@ -123,6 +123,13 @@ const Engine = (() => {
 
   /* Fila de referencia (DEMO) para una cadena */
   function buildDemoRow(chain, product) {
+    if (product.adHoc) {
+      return {
+        chainId: chain.id, status: 'na', source: 'demo',
+        note: 'Producto fuera del catálogo de referencia: requiere respuesta en vivo de ' + chain.name + '.',
+        alt: null
+      };
+    }
     if (product.brandType === 'fabricante') {
       const price = product.prices ? product.prices[chain.id] : null;
       const alt = product.alts ? product.alts[chain.id] : null;
@@ -157,7 +164,7 @@ const Engine = (() => {
   async function computeBasket(items) {
     // items: [{ productId, qty }]
     const lines = items
-      .map(it => ({ product: PRODUCT_BY_ID[it.productId], qty: Math.max(1, it.qty | 0) }))
+      .map(it => ({ product: it.product || PRODUCT_BY_ID[it.productId], qty: Math.max(1, it.qty | 0) }))
       .filter(it => it.product);
     if (!lines.length) return null;
 
@@ -186,14 +193,16 @@ const Engine = (() => {
 
     const totalUnits = lines.reduce((s, l) => s + l.qty, 0);
 
-    // Ranking: de menor a mayor importe total (solo cadenas con ≥1 producto)
-    const ranking = chainStats.filter(s => s.count > 0).sort((a, b) => a.total - b.total);
+    // Ranking: primero por mayor cobertura (regla de equidad), luego de menor a mayor importe
+    const ranking = chainStats
+      .filter(s => s.count > 0)
+      .sort((a, b) => (b.count - a.count) || (a.total - b.total));
 
     // Cobertura máxima y ganador (más barato entre las de mayor cobertura, por equidad)
     const maxCount = chainStats.reduce((m, s) => Math.max(m, s.count), 0);
-    const fullCov = ranking.filter(s => s.count === maxCount);
+    const fullCov = ranking.filter(s => s.count === maxCount && maxCount > 0);
     const winner = fullCov[0] || null;
-    const expensive = fullCov[fullCov.length - 1] || null;
+    const expensive = fullCov.length ? fullCov[fullCov.length - 1] : null;
     const savings = (winner && expensive && winner !== expensive) ? (expensive.total - winner.total) : 0;
 
     const split = bestSplit(lines, chainStats, maxCount, winner);
@@ -244,6 +253,7 @@ const Engine = (() => {
           total += price * line.qty;
           assignment.push({ productId: line.product.id, in: inStore, price });
         }
+        if (coverage === 0) continue;
         const cand = { a: sa, b: sb, total, coverage, assignment };
         if (!best ||
             cand.coverage > best.coverage ||
@@ -254,13 +264,15 @@ const Engine = (() => {
     }
     if (!best) return null;
 
-    const fullCoverage = best.coverage >= maxCount;
-    const winnerTotal = singleWinner ? singleWinner.total : Infinity;
-    const improvement = winnerTotal - best.total;
-    const recommended = fullCoverage && improvement >= MIN_SPLIT_SAVINGS;
-
     const byStore = { a: [], b: [] };
     best.assignment.forEach(x => byStore[x.in].push(x));
+
+    const usesBothStores = byStore.a.length > 0 && byStore.b.length > 0;
+    const gainsCoverage = best.coverage > maxCount;
+    const winnerTotal = singleWinner ? singleWinner.total : Infinity;
+    const improvement = gainsCoverage ? null : Math.max(0, winnerTotal - best.total);
+    const recommended = usesBothStores && (gainsCoverage || (best.coverage >= maxCount && improvement >= MIN_SPLIT_SAVINGS));
+
     return {
       chainA: CHAIN_BY_ID[best.a.chainId],
       chainB: CHAIN_BY_ID[best.b.chainId],
@@ -268,6 +280,8 @@ const Engine = (() => {
       coverage: best.coverage,
       assignment: best.assignment,
       byStore,
+      usesBothStores,
+      gainsCoverage,
       improvement,
       recommended,
       threshold: MIN_SPLIT_SAVINGS

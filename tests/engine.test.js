@@ -71,7 +71,12 @@ function check(name, cond, extra) {
   ];
   const res = await Engine.computeBasket(basket);
   check('5 líneas en el desglose', res.breakdown.length === 5);
-  check('ranking ordenado de menor a mayor importe', res.ranking.every((s, i) => i === 0 || res.ranking[i - 1].total <= s.total + 1e-9));
+  check('ranking ordenado por cobertura desc y menor importe asc', res.ranking.every((s, i) => {
+    if (i === 0) return true;
+    const prev = res.ranking[i - 1];
+    return prev.count > s.count || (prev.count === s.count && prev.total <= s.total + 1e-9);
+  }));
+  check('el ganador ocupa el puesto 1 del ranking', res.ranking[0].chainId === res.winner.chainId);
   check('14 uds. totales', res.totalUnits === 14);
   const expectedLidl = 6 * 1.17 + 2 * 1.75 + 3 * 2.25 + 1 * 3.99; // sin AOVE MDD (no disponible en Lidl)
   const lidlStat = res.chainStats.find(s => s.chainId === 'lidl');
@@ -91,7 +96,7 @@ function check(name, cond, extra) {
     if (la && lb) return (x.in === 'a' ? la.price <= lb.price : lb.price < la.price);
     return (x.in === 'a' && la) || (x.in === 'b' && lb);
   }));
-  check('mejora ≥ 0 frente al ganador', res.split.improvement >= -1e-9);
+  check('mejora ≥ 0 frente al ganador (cuando misma cobertura)', res.split.gainsCoverage || res.split.improvement >= -1e-9);
 
   console.log('\n[7] Cesta de solo marca blanca');
   const res2 = await Engine.computeBasket([
@@ -105,6 +110,24 @@ function check(name, cond, extra) {
   check('formato es-ES de moneda', Engine.fmtEUR(1.5) === '1,50 €' || /1,50/.test(Engine.fmtEUR(1.5)), Engine.fmtEUR(1.5));
   check('precio por unidad (€/100 g)', Engine.unitPriceLabel(2.20, { amount: 220, unit: 'g' }).text === '1,00 €/100 g' || /1,00/.test(Engine.unitPriceLabel(2.20, { amount: 220, unit: 'g' }).text));
   check('EAN de variante MDD resoluble', !!PRODUCT_BY_EAN['8480001000014']);
+
+  console.log('\n[9] Regresiones: consulta en vivo, MDD_MATRIX y cesta sin ganador');
+  const mddParams = global.PriceSource.buildLiveQueryParams(PRODUCT_BY_ID['m-leche'], PRODUCT_BY_ID['m-leche'].mdd.mercadona);
+  check('MDD live query usa marca propia y EAN de variante', mddParams.brand === 'Hacendado' && mddParams.ean === '8480001000014', JSON.stringify(mddParams));
+  check('MDD live query no contiene undefined ni texto de catálogo', !/undefined|marca del supermercado/i.test(mddParams.q), mddParams.q);
+  const beforeProxy = global.PriceSource.getSettings().proxyBase;
+  const badTest = await global.PriceSource.testProxy('ftp://invalido');
+  check('testProxy rechaza esquema inválido sin guardar cambios', !badTest.ok && global.PriceSource.getSettings().proxyBase === beforeProxy);
+  const mercadonaMdd = dataModule.MDD_MATRIX.find(m => m.chainId === 'mercadona');
+  check('Mercadona MDD: Bosque Verde es limpieza y no existe Aguado',
+    mercadonaMdd.brands.some(b => b[0] === 'Bosque Verde' && /limpieza/i.test(b[1])) &&
+    !mercadonaMdd.brands.some(b => b[0] === 'Aguado'));
+  const adHocRes = await Engine.computeBasket([{
+    productId: 'live-test',
+    qty: 1,
+    product: { id: 'live-test', name: 'Producto inexistente', brandType: 'fabricante', adHoc: true }
+  }]);
+  check('cesta sin disponibilidad devuelve winner=null y ranking vacío', adHocRes && adHocRes.winner === null && adHocRes.ranking.length === 0);
 
   console.log('\n──────────────────────────────');
   console.log('✔ ' + passed + ' pruebas superadas · ✘ ' + failed + ' fallidas');

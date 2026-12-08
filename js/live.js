@@ -58,29 +58,39 @@ const PriceSource = (() => {
     }
   }
 
+  /* Construye los parámetros de consulta para el proxy (marca exacta o MDD) */
+  function buildLiveQueryParams(product, variant) {
+    const ean = (variant && variant.ean) || product.ean || '';
+    const brand = (variant && variant.brand) || product.brand || '';
+    const baseLabel = product.baseName || product.name || '';
+    const format = product.format || '';
+    const q = [brand, baseLabel, format].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    return { ean, q, format, brand };
+  }
+
   /* Consulta en vivo a la web de UNA cadena a través del proxy.
      Devuelve { status:'ok', price, title, brand, url, source:'live' }
           o  { status:'na' } si la cadena no comercializa el producto
           o  { status:'error' } si la consulta no pudo realizarse.     */
   async function queryChainLive(chainId, product, variant) {
     if (!settings.proxyBase || !settings.liveEnabled) return { status: 'error' };
-    const q = variant && variant.brand
-      ? variant.brand + ' ' + product.baseNameOrName
-      : (product.brand || '') + ' ' + product.name;
-    const url = settings.proxyBase.replace(/\/+$/, '') + '/' + chainId +
-      '?ean=' + encodeURIComponent(product.ean || '') +
-      '&q=' + encodeURIComponent((product.brand || '') + ' ' + product.name + ' ' + (product.format || '')) +
-      '&format=' + encodeURIComponent(product.format || '') +
-      '&brand=' + encodeURIComponent(product.brand || '');
+    const params = buildLiveQueryParams(product, variant);
+    const url = settings.proxyBase.replace(/\/+$/, '') + '/' + encodeURIComponent(chainId) +
+      '?ean=' + encodeURIComponent(params.ean) +
+      '&q=' + encodeURIComponent(params.q) +
+      '&format=' + encodeURIComponent(params.format) +
+      '&brand=' + encodeURIComponent(params.brand);
     try {
       const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, LIVE_TIMEOUT_MS);
       if (!res.ok) return { status: 'error' };
       const data = await res.json();
+      if (data && data.error) return { status: 'error' };
       if (data && data.found === false) return { status: 'na', source: 'live', title: data.title || null };
-      if (data && typeof data.price === 'number' && isFinite(data.price)) {
+      const price = data && data.price != null ? Number(data.price) : NaN;
+      if (data && isFinite(price) && price > 0) {
         return {
           status: 'ok', source: 'live',
-          price: data.price,
+          price,
           title: data.title || null,
           brand: data.brand || null,
           url: data.url || null
@@ -92,10 +102,12 @@ const PriceSource = (() => {
     }
   }
 
-  /* Prueba de salud del proxy: GET {base}/_health */
-  async function testProxy() {
-    if (!settings.proxyBase) return { ok: false, message: 'Configura primero la URL del proxy.' };
-    const url = settings.proxyBase.replace(/\/+$/, '') + '/_health';
+  /* Prueba de salud del proxy: GET {base}/_health (sin guardar ajustes) */
+  async function testProxy(overrideBase) {
+    const base = (overrideBase !== undefined ? String(overrideBase) : settings.proxyBase).trim();
+    if (!base) return { ok: false, message: 'Configura primero la URL del proxy.' };
+    if (!/^https?:\/\//i.test(base)) return { ok: false, message: 'La URL debe empezar por http:// o https://' };
+    const url = base.replace(/\/+$/, '') + '/_health';
     try {
       const res = await fetchWithTimeout(url, { headers: { 'Accept': 'application/json' } }, LIVE_TIMEOUT_MS);
       if (!res.ok) return { ok: false, message: 'El proxy respondió con estado HTTP ' + res.status + '.' };
@@ -108,7 +120,7 @@ const PriceSource = (() => {
 
   return {
     getSettings, updateSettings, testProxy,
-    queryChainLive,
+    buildLiveQueryParams, queryChainLive,
     isLiveConfigured() { return !!settings.proxyBase && !!settings.liveEnabled; }
   };
 })();
