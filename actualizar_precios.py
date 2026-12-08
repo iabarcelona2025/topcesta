@@ -151,14 +151,49 @@ def fetch_mercadona_products(
 
 
 def upsert_prices(supabase: Client, records: List[Dict]) -> int:
-    """Inserta o actualiza los registros en lotes usando on_conflict compuesto."""
+    """Inserta o actualiza los registros en lotes usando on_conflict compuesto.
+
+    Si la tabla aún no tiene la columna `updated_at` o el índice único compuesto
+    `(ean, supermercado, codigo_postal)`, degrada con aviso en lugar de fallar.
+    """
     total = 0
+    include_updated_at = True
+    use_composite_conflict = True
+
     for i in range(0, len(records), UPSERT_BATCH_SIZE):
         batch = records[i : i + UPSERT_BATCH_SIZE]
-        supabase.table("precios_supermercados").upsert(
-            batch,
-            on_conflict="ean,supermercado,codigo_postal",
-        ).execute()
+        while True:
+            payload = (
+                batch
+                if include_updated_at
+                else [{k: v for k, v in r.items() if k != "updated_at"} for r in batch]
+            )
+            try:
+                if use_composite_conflict:
+                    supabase.table("precios_supermercados").upsert(
+                        payload,
+                        on_conflict="ean,supermercado,codigo_postal",
+                    ).execute()
+                else:
+                    supabase.table("precios_supermercados").upsert(payload).execute()
+                break
+            except Exception as exc:
+                msg = str(exc)
+                if include_updated_at and "updated_at" in msg:
+                    print(
+                        "[AVISO] La tabla precios_supermercados no tiene columna updated_at; reintentando sin ella.",
+                        file=sys.stderr,
+                    )
+                    include_updated_at = False
+                    continue
+                if use_composite_conflict and ("42P10" in msg or "ON CONFLICT" in msg or "unique" in msg.lower()):
+                    print(
+                        "[AVISO] Falta índice único (ean, supermercado, codigo_postal); reintentando upsert estándar.",
+                        file=sys.stderr,
+                    )
+                    use_composite_conflict = False
+                    continue
+                raise
         total += len(batch)
     return total
 
