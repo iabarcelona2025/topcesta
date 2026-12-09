@@ -110,6 +110,33 @@ const PriceSource = (() => {
     };
   }
 
+  function escapeRe(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function hasWordPrefix(text, token) {
+    if (!token) return false;
+    return new RegExp('(?:^|[\\s.,\\-/])' + escapeRe(token)).test(text);
+  }
+
+  function matchesSmartTokens(text, tokens) {
+    if (!tokens.length) return false;
+    const compact = text.replace(/[\s-]+/g, '');
+    for (let i = 0; i < tokens.length; ) {
+      const t = tokens[i];
+      if (hasWordPrefix(text, t)) {
+        i += 1;
+      } else if (i + 1 < tokens.length && hasWordPrefix(text, t + tokens[i + 1])) {
+        i += 2;
+      } else if (t.length >= 6 && compact.indexOf(t) !== -1) {
+        i += 1;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /* Busca en el snapshot diario el producto exacto para UNA cadena */
   function queryChainSnapshot(chainId, product, variant) {
     const items = snapshotByChain[chainId];
@@ -145,15 +172,10 @@ const PriceSource = (() => {
     let bestScore = 0;
 
     for (const it of items) {
-      let matched = 0;
-      for (const t of tokens) {
-        if (it._norm.indexOf(t) !== -1) matched++;
-      }
-      if (matched < tokens.length) continue;
+      if (!matchesSmartTokens(it._norm, tokens)) continue;
 
-      let score = matched * 10;
+      let score = tokens.length * 10;
       if (compactFmt && it._compactFmt.indexOf(compactFmt) !== -1) score += 15;
-      // Preferir títulos más cortos/precisos a igualdad de aciertos
       score -= Math.min(5, it.n.length / 40);
 
       if (score > bestScore) {
@@ -184,7 +206,7 @@ const PriceSource = (() => {
 
     Object.keys(snapshotByChain).forEach(chainId => {
       snapshotByChain[chainId].forEach(it => {
-        if (!tokens.every(t => it._norm.indexOf(t) !== -1)) return;
+        if (!matchesSmartTokens(it._norm, tokens)) return;
         const key = norm(it.n + ' ' + (it.u || ''));
         let entry = grouped.get(key);
         if (!entry) {

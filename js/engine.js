@@ -30,6 +30,33 @@ const Engine = (() => {
       .trim();
   }
 
+  function escapeRe(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function hasWordPrefix(text, token) {
+    if (!token) return false;
+    return new RegExp('(?:^|[\\s.,\\-/])' + escapeRe(token)).test(text);
+  }
+
+  function matchesSmartTokens(text, tokens) {
+    if (!tokens.length) return false;
+    const compact = text.replace(/[\s-]+/g, '');
+    for (let i = 0; i < tokens.length; ) {
+      const t = tokens[i];
+      if (hasWordPrefix(text, t)) {
+        i += 1;
+      } else if (i + 1 < tokens.length && hasWordPrefix(text, t + tokens[i + 1])) {
+        i += 2;
+      } else if (t.length >= 6 && compact.indexOf(t) !== -1) {
+        i += 1;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function searchCatalog(query) {
     const q = normalize(query);
     if (!q) return [];
@@ -48,15 +75,16 @@ const Engine = (() => {
         (p.keywords || []).join(' ')
       ].join(' '));
       const eanPartial = digits.length >= 8 && p.ean && p.ean.indexOf(digits) === 0;
-      const allTokensMatch = tokens.length > 0 && tokens.every(t => haystack.indexOf(t) !== -1);
+      const allTokensMatch = matchesSmartTokens(haystack, tokens);
       if (!allTokensMatch && !eanPartial) return;
 
       let score = eanPartial ? 50 : 0;
       tokens.forEach(t => {
-        if (haystack.indexOf(t) !== -1) score += 10;
-        if (p.brand && normalize(p.brand).indexOf(t) !== -1) score += 6;
-        if (normalize(p.name).indexOf(t) !== -1) score += 4;
+        if (hasWordPrefix(haystack, t)) score += 10;
+        if (p.brand && hasWordPrefix(normalize(p.brand), t)) score += 6;
+        if (hasWordPrefix(normalize(p.name), t)) score += 4;
       });
+      if (allTokensMatch && score < 10) score = 10;
       if (score >= 10) results.push({ product: p, score });
     });
     results.sort((a, b) => b.score - a.score);
