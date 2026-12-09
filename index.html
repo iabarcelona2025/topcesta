@@ -6,7 +6,7 @@
   <title>CestaViva · Comparador de precios de la cesta de la compra en España</title>
   <meta name="description" content="Comparador de precios en vivo de la cesta de la compra entre Mercadona, Carrefour, Lidl, Aldi, Alcampo, Consum, Dia y El Corte Inglés. Homologación estricta de marcas y marcas blancas, y optimización del ahorro.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9B%92%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="css/styles.css?v=8">
+  <link rel="stylesheet" href="css/styles.css?v=9">
   <style>
     /* CSS critico anti-pop-up: los modales NUNCA se muestran al cargar,
        aunque la hoja externa no cargue o llegue una version antigua de cache. */
@@ -36,6 +36,10 @@
         </button>
         <button class="icon-btn" id="settingsBtn" aria-label="Configuración de fuente de datos" title="Fuente de datos (proxy en vivo)">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.9 2.9l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.9-2.9l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.9-2.9l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.9 2.9l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+        </button>
+        <button class="btn btn-ghost btn-account" id="accountBtn" title="Iniciar sesión para guardar favoritos y búsquedas">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+          <span id="accountBtnLabel">Entrar</span>
         </button>
         <button class="btn btn-primary btn-basket" id="basketBtn">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4H6zM3 6h18M16 10a4 4 0 0 1-8 0"/></svg>
@@ -69,6 +73,8 @@
 
         <div class="chips" id="popularChips" aria-label="Búsquedas frecuentes"></div>
       </div>
+
+      <div id="userSavedSection" class="saved-section" hidden></div>
 
       <div class="feature-grid">
         <article class="feature-card">
@@ -122,39 +128,43 @@
     <p id="footerSource">Catálogo de precios actualizado automáticamente cada día.</p>
   </footer>
 
+  <!-- ====================== MODAL: CUENTA / LOGIN ====================== -->
+  <div class="modal-backdrop" id="authModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <div class="modal-head">
+        <h2 id="authTitle">Tu cuenta</h2>
+        <button class="icon-btn" data-close="authModal" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body" id="authModalBody"></div>
+    </div>
+  </div>
+
   <!-- ====================== MODAL: AJUSTES ====================== -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="modal-head">
-        <h2 id="settingsTitle">Fuente de datos y precios en vivo</h2>
+        <h2 id="settingsTitle">Fuente de datos y sincronización</h2>
         <button class="icon-btn" data-close="settingsModal" aria-label="Cerrar">✕</button>
       </div>
       <div class="modal-body">
-        <p>Las webs de los supermercados bloquean consultas directas desde el navegador (CORS y protección anti-bot).
-          Para obtener <b>precios en vivo reales</b>, despliega el proxy de precios incluido
-          (<code>worker/price-proxy.example.js</code>, p.&nbsp;ej. en Cloudflare Workers) e indica aquí su URL pública.</p>
+        <p>La app carga automáticamente el catálogo diario actualizado. Opcionalmente puedes añadir un <b>proxy en tiempo real</b> o tu clave pública <b>Supabase Anon Key</b> para sincronizar tu cuenta en la nube entre dispositivos.</p>
         <label class="field">
-          <span>URL del proxy de precios en vivo</span>
+          <span>URL del proxy de precios en vivo (opcional)</span>
           <input type="url" id="proxyInput" placeholder="https://precios.tu-dominio.workers.dev" spellcheck="false">
         </label>
         <label class="field check">
           <input type="checkbox" id="liveEnabledInput" checked>
-          <span>Intentar consultas en vivo automáticamente (con respaldo de referencia si falla)</span>
+          <span>Intentar consultas en vivo automáticamente</span>
+        </label>
+        <label class="field">
+          <span>Supabase Anon Key (opcional · sincronización en la nube)</span>
+          <input type="text" id="supabaseAnonInput" placeholder="eyJhbGciOiJIUzI1NiIs…" spellcheck="false">
         </label>
         <div class="modal-actions">
-          <button class="btn btn-ghost" id="testProxyBtn">Probar conexión</button>
+          <button class="btn btn-ghost" id="testProxyBtn">Probar proxy</button>
           <button class="btn btn-primary" id="saveSettingsBtn">Guardar</button>
         </div>
         <p class="field-msg" id="proxyTestMsg" role="status"></p>
-        <details class="proxy-docs">
-          <summary>Contrato del proxy (JSON esperado)</summary>
-          <pre>GET {base}/{cadena}?ean=…&q=…&format=…&brand=…
-
-200 → { "found": true,  "title": "Galletas Oreo 220 g",
-        "brand": "Oreo", "price": 1.79,
-        "unit": "220 g", "url": "https://…" }
-     | { "found": false }   // no disponible en esa cadena</pre>
-        </details>
       </div>
     </div>
   </div>
@@ -192,9 +202,10 @@
 
   <div class="toast" id="toast" hidden></div>
 
-  <script src="js/data.js?v=8"></script>
-  <script src="js/live.js?v=8"></script>
-  <script src="js/engine.js?v=8"></script>
-  <script src="js/app.js?v=8"></script>
+  <script src="js/data.js?v=9"></script>
+  <script src="js/live.js?v=9"></script>
+  <script src="js/engine.js?v=9"></script>
+  <script src="js/account.js?v=9"></script>
+  <script src="js/app.js?v=9"></script>
 </body>
 </html>

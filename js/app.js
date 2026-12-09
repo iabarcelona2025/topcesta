@@ -203,9 +203,15 @@
 
   function renderPicker(query, matches) {
     showView('view-product');
+    const alreadySaved = Account.isSearchSaved(query);
     $('#productResult').innerHTML = `
-      <div class="section-title">Hemos encontrado ${matches.length} opciones para «${esc(query)}» · elige el producto exacto</div>
-      <div class="picker-grid">
+      <div class="picker-head-row">
+        <div class="section-title" style="margin:0">Hemos encontrado ${matches.length} opciones para «${esc(query)}» · elige el producto exacto</div>
+        <button type="button" class="btn btn-ghost btn-sm btn-fav ${alreadySaved ? 'is-active' : ''}" id="saveSearchBtn">
+          ${alreadySaved ? '★ Búsqueda guardada' : '🔖 Guardar búsqueda'}
+        </button>
+      </div>
+      <div class="picker-grid" style="margin-top:14px">
         ${matches.map(m => {
           const p = m.product;
           const tag = p.adHoc
@@ -231,6 +237,9 @@
     $$('.picker-card').forEach(btn => btn.addEventListener('click', () => {
       compareProduct(btn.dataset.product);
     }));
+    $('#saveSearchBtn').addEventListener('click', () => {
+      handleSaveSearch(query, () => renderPicker(query, matches));
+    });
   }
 
   /* ---------- VISTA A · Comparativa de producto único ---------- */
@@ -291,7 +300,10 @@
             ${p.ean ? `<span>EAN-13 ${esc(p.ean)}</span>` : '<span>Un EAN por cadena (marca propia)</span>'}
           </div>
         </div>
-        <div class="ph-actions">
+        <div class="ph-actions" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-fav ${Account.isFavorite(p.id) ? 'is-active' : ''}" id="toggleFavoriteBtn" title="Guardar en tus productos favoritos">
+            ${Account.isFavorite(p.id) ? '★ Favorito' : '☆ Guardar favorito'}
+          </button>
           <button class="btn btn-primary" id="addCurrentProduct">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
             Añadir a la cesta
@@ -390,6 +402,9 @@
         <button class="btn btn-ghost btn-sm" id="refreshProduct">↻ Volver a consultar</button>
       </div>`;
 
+    $('#toggleFavoriteBtn').addEventListener('click', () => {
+      handleToggleFavorite(p, () => renderProductResult(res));
+    });
     $('#addCurrentProduct').addEventListener('click', () => {
       addToBasket(p.id);
       toast('Añadido a la cesta: ' + (p.brand ? p.brand + ' · ' : '') + p.name);
@@ -697,14 +712,263 @@
     if (recalc) recalc.addEventListener('click', compareBasket);
   }
 
-  /* ---------- Ajustes (proxy en vivo) ---------- */
+  /* ---------- Cuenta, Favoritos y Búsquedas Recurrentes ---------- */
+  let pendingAuthAction = null;
+
+  function updateAccountUI() {
+    const btn = $('#accountBtn');
+    const lbl = $('#accountBtnLabel');
+    const user = Account.getUser();
+    if (user && user.email) {
+      const shortName = user.email.split('@')[0].slice(0, 14);
+      btn.classList.add('is-logged');
+      lbl.textContent = shortName;
+      btn.title = 'Cuenta conectada: ' + user.email;
+    } else {
+      btn.classList.remove('is-logged');
+      lbl.textContent = 'Entrar';
+      btn.title = 'Iniciar sesión con email para guardar favoritos y búsquedas';
+    }
+    renderUserSaved();
+  }
+
+  function renderUserSaved() {
+    const sec = $('#userSavedSection');
+    if (!sec) return;
+    const user = Account.getUser();
+    if (!user) {
+      sec.hidden = true;
+      sec.innerHTML = '';
+      return;
+    }
+    const searches = Account.getSavedSearches();
+    const favs = Account.getFavorites();
+    const lastSaved = user.lastSavedAt
+      ? new Date(user.lastSavedAt).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })
+      : 'ahora';
+
+    const searchHtml = searches.length
+      ? `<div class="saved-chips">${searches.map(s => `
+          <span class="saved-chip">
+            <button type="button" class="saved-chip-go" data-run-search="${esc(s.query)}">🔍 ${esc(s.query)}</button>
+            <button type="button" class="saved-chip-del" data-del-search="${esc(s.query)}" aria-label="Eliminar búsqueda">✕</button>
+          </span>`).join('')}</div>`
+      : `<p class="saved-meta" style="margin:0">Aún no tienes búsquedas guardadas. Busca cualquier producto y pulsa <b>«Guardar búsqueda»</b>.</p>`;
+
+    const favHtml = favs.length
+      ? `<div class="fav-grid">${favs.map(f => `
+          <div class="fav-card">
+            <button type="button" class="fav-card-main" data-open-fav="${esc(f.id)}">
+              <div class="fav-card-title">★ ${esc(f.name)}</div>
+              <div class="fav-card-sub">${f.brand ? esc(f.brand) + ' · ' : ''}${esc(f.format)}</div>
+            </button>
+            <button type="button" class="saved-chip-del" data-del-fav="${esc(f.id)}" aria-label="Quitar favorito">✕</button>
+          </div>`).join('')}</div>`
+      : `<p class="saved-meta" style="margin:0">Todavía no has marcado productos favoritos. Entra en un producto y pulsa <b>«Guardar favorito»</b>.</p>`;
+
+    sec.hidden = false;
+    sec.innerHTML = `
+      <div class="saved-head">
+        <div>
+          <h3>👤 ${esc(user.email)}</h3>
+          <div class="saved-meta">Guardado (${user.mode === 'supabase' ? 'nube Supabase' : 'perfil local'}) · última vez: ${esc(lastSaved)}</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-ghost btn-sm" id="quickSaveBtn">💾 Guardar ahora</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="openAccountFromHome">Mi cuenta</button>
+        </div>
+      </div>
+      <div class="saved-block">
+        <div class="saved-block-title">🔖 Mis búsquedas recurrentes (${searches.length})</div>
+        ${searchHtml}
+      </div>
+      <div class="saved-block">
+        <div class="saved-block-title">★ Mis productos favoritos (${favs.length})</div>
+        ${favHtml}
+      </div>`;
+
+    $$('[data-run-search]', sec).forEach(b => b.addEventListener('click', () => {
+      $('#searchInput').value = b.dataset.runSearch;
+      runSearch(b.dataset.runSearch);
+    }));
+    $$('[data-del-search]', sec).forEach(b => b.addEventListener('click', () => {
+      Account.removeSearch(b.dataset.delSearch);
+      renderUserSaved();
+      toast('Búsqueda eliminada.');
+    }));
+    $$('[data-open-fav]', sec).forEach(b => b.addEventListener('click', () => {
+      const fav = favs.find(f => f.id === b.dataset.openFav);
+      if (!fav) return;
+      if (!PRODUCT_BY_ID[fav.id]) PRODUCT_BY_ID[fav.id] = Object.assign({}, fav);
+      compareProduct(PRODUCT_BY_ID[fav.id]);
+    }));
+    $$('[data-del-fav]', sec).forEach(b => b.addEventListener('click', () => {
+      const fav = favs.find(f => f.id === b.dataset.delFav);
+      if (fav) Account.toggleFavorite(fav);
+      renderUserSaved();
+      toast('Eliminado de favoritos.');
+    }));
+    $('#quickSaveBtn').addEventListener('click', async () => {
+      const r = await Account.saveNow();
+      renderUserSaved();
+      toast(r.message);
+    });
+    $('#openAccountFromHome').addEventListener('click', () => openAuthModal('login'));
+  }
+
+  function handleSaveSearch(query, onDone) {
+    if (!Account.isLoggedIn()) {
+      pendingAuthAction = () => {
+        Account.saveSearch(query);
+        updateAccountUI();
+        toast('Búsqueda guardada: «' + query + '»');
+        if (onDone) onDone();
+      };
+      openAuthModal('login', 'Inicia sesión con tu email para guardar «' + query + '» en tus búsquedas recurrentes.');
+      return;
+    }
+    if (Account.isSearchSaved(query)) {
+      Account.removeSearch(query);
+      toast('Búsqueda quitada de guardadas.');
+    } else {
+      Account.saveSearch(query);
+      toast('Búsqueda guardada: «' + query + '»');
+    }
+    updateAccountUI();
+    if (onDone) onDone();
+  }
+
+  function handleToggleFavorite(product, onDone) {
+    if (!Account.isLoggedIn()) {
+      pendingAuthAction = () => {
+        Account.toggleFavorite(product);
+        updateAccountUI();
+        toast('Guardado en favoritos: ' + product.name);
+        if (onDone) onDone();
+      };
+      openAuthModal('login', 'Inicia sesión con tu email para guardar «' + product.name + '» en tus favoritos.');
+      return;
+    }
+    const r = Account.toggleFavorite(product);
+    if (r.ok) {
+      toast(r.added ? 'Añadido a favoritos: ' + product.name : 'Quitado de favoritos: ' + product.name);
+      updateAccountUI();
+      if (onDone) onDone();
+    }
+  }
+
+  function openAuthModal(defaultTab, noticeText) {
+    const body = $('#authModalBody');
+    const title = $('#authTitle');
+    const user = Account.getUser();
+
+    if (user) {
+      const favs = Account.getFavorites();
+      const searches = Account.getSavedSearches();
+      title.textContent = 'Tu cuenta';
+      body.innerHTML = `
+        <div class="auth-profile-box">
+          <div class="auth-profile-email">👤 ${esc(user.email)}</div>
+          <div class="auth-profile-stats">
+            ★ ${favs.length} producto${favs.length !== 1 ? 's' : ''} favorito${favs.length !== 1 ? 's' : ''} ·
+            🔖 ${searches.length} búsqueda${searches.length !== 1 ? 's' : ''} recurrente${searches.length !== 1 ? 's' : ''}
+          </div>
+          <div class="auth-profile-stats">
+            Modo de guardado: <b>${user.mode === 'supabase' ? 'Nube (Supabase)' : 'Local por email en este navegador'}</b>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" id="authSaveNowBtn">💾 Guardar ahora</button>
+          <button type="button" class="btn btn-danger" id="authSignOutBtn">Cerrar sesión</button>
+        </div>
+        <p class="field-msg" id="authMsg" role="status"></p>`;
+
+      $('#authSaveNowBtn').addEventListener('click', async () => {
+        const r = await Account.saveNow();
+        const m = $('#authMsg');
+        m.textContent = r.message;
+        m.className = 'field-msg ' + (r.ok ? 'ok' : 'err');
+        updateAccountUI();
+      });
+      $('#authSignOutBtn').addEventListener('click', () => {
+        Account.signOut();
+        closeModal('authModal');
+        updateAccountUI();
+        toast('Sesión cerrada.');
+      });
+      openModal('authModal');
+      return;
+    }
+
+    let mode = defaultTab === 'signup' ? 'signup' : 'login';
+    function renderAuthForm() {
+      title.textContent = mode === 'login' ? 'Iniciar sesión con email' : 'Crear cuenta con email';
+      body.innerHTML = `
+        ${noticeText ? `<p style="margin-top:0;color:var(--accent);font-weight:600">${esc(noticeText)}</p>` : '<p style="margin-top:0">Guarda tus <b>búsquedas recurrentes</b> y tus <b>productos favoritos</b> asociados a tu email.</p>'}
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab ${mode === 'login' ? 'is-active' : ''}" data-auth-tab="login">Iniciar sesión</button>
+          <button type="button" class="auth-tab ${mode === 'signup' ? 'is-active' : ''}" data-auth-tab="signup">Crear cuenta</button>
+        </div>
+        <form id="authForm">
+          <label class="field">
+            <span>Email</span>
+            <input type="email" id="authEmail" required placeholder="tu@email.com" autocomplete="email">
+          </label>
+          <label class="field">
+            <span>Contraseña (mínimo 6 caracteres)</span>
+            <input type="password" id="authPass" required minlength="6" placeholder="••••••••" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}">
+          </label>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary" id="authSubmitBtn">
+              ${mode === 'login' ? 'Entrar' : 'Crear cuenta y guardar'}
+            </button>
+          </div>
+          <p class="field-msg" id="authMsg" role="status"></p>
+        </form>`;
+
+      $$('[data-auth-tab]', body).forEach(tab => tab.addEventListener('click', () => {
+        mode = tab.dataset.authTab;
+        renderAuthForm();
+      }));
+
+      $('#authForm', body).addEventListener('submit', async e => {
+        e.preventDefault();
+        const email = $('#authEmail').value.trim();
+        const pass = $('#authPass').value;
+        const msg = $('#authMsg');
+        msg.textContent = mode === 'login' ? 'Iniciando sesión…' : 'Creando cuenta…';
+        msg.className = 'field-msg';
+        const res = mode === 'login'
+          ? await Account.signIn(email, pass)
+          : await Account.signUp(email, pass);
+        msg.textContent = res.message;
+        msg.className = 'field-msg ' + (res.ok ? 'ok' : 'err');
+        if (res.ok && !res.pendingConfirm) {
+          closeModal('authModal');
+          updateAccountUI();
+          toast(res.message);
+          if (pendingAuthAction) {
+            const act = pendingAuthAction;
+            pendingAuthAction = null;
+            act();
+          }
+        }
+      });
+    }
+    renderAuthForm();
+    openModal('authModal');
+  }
+
+  /* ---------- Ajustes (proxy en vivo y sincronización) ---------- */
   function openModal(id) { $('#' + id).classList.add('is-open'); }
   function closeModal(id) { $('#' + id).classList.remove('is-open'); }
 
   function openSettings() {
     const s = PriceSource.getSettings();
+    const c = Account.getCloudConfig();
     $('#proxyInput').value = s.proxyBase || '';
     $('#liveEnabledInput').checked = !!s.liveEnabled;
+    if ($('#supabaseAnonInput')) $('#supabaseAnonInput').value = c.anonKey || '';
     $('#proxyTestMsg').textContent = '';
     $('#proxyTestMsg').className = 'field-msg';
     openModal('settingsModal');
@@ -719,11 +983,14 @@
       return;
     }
     PriceSource.updateSettings({ proxyBase: base, liveEnabled: $('#liveEnabledInput').checked });
+    if ($('#supabaseAnonInput')) {
+      Account.updateCloudConfig({ anonKey: $('#supabaseAnonInput').value.trim() });
+    }
     closeModal('settingsModal');
     state.lastProductResult = null;
     state.lastBasketResult = null;
     updateDataPill();
-    toast(base ? 'Proxy en vivo guardado: ' + base : 'Usando catálogo actualizado automáticamente.');
+    toast(base ? 'Proxy en vivo guardado: ' + base : 'Ajustes guardados.');
   }
 
   async function testProxyFromModal() {
@@ -862,6 +1129,7 @@
     $('#scanBtn').addEventListener('click', openScan);
     $('#themeToggle').addEventListener('click', toggleTheme);
     $('#settingsBtn').addEventListener('click', openSettings);
+    $('#accountBtn').addEventListener('click', () => openAuthModal('login'));
     $('#basketBtn').addEventListener('click', renderBasketView);
     $('#brandHome').addEventListener('click', e => { e.preventDefault(); showView('view-home'); });
     $('#backHome1').addEventListener('click', () => showView('view-home'));
@@ -909,6 +1177,7 @@
     renderHome();
     bindEvents();
     renderBasketBadge();
+    updateAccountUI();
     updateDataPill();
     PriceSource.loadSnapshot().then(() => updateDataPill());
   }

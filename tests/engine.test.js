@@ -129,6 +129,21 @@ function check(name, cond, extra) {
   }]);
   check('cesta sin disponibilidad devuelve winner=null y ranking vacío', adHocRes && adHocRes.winner === null && adHocRes.ranking.length === 0);
 
+  console.log('\n[10] Cuenta por email, favoritos y búsquedas recurrentes');
+  const { Account } = require(path.join(__dirname, '..', 'js', 'account.js'));
+  const badAuth = await Account.signUp('correo-invalido', '123456');
+  check('rechaza email inválido', !badAuth.ok);
+  const okAuth = await Account.signUp('usuario@topcesta.es', 'clave123');
+  check('registro con email válido inicia sesión', okAuth.ok && Account.isLoggedIn() && Account.getUser().email === 'usuario@topcesta.es');
+  Account.saveSearch('Aceite oliva Hojiblanca');
+  check('guarda búsqueda recurrente', Account.isSearchSaved('aceite oliva hojiblanca') && Account.getSavedSearches().length === 1);
+  Account.toggleFavorite(PRODUCT_BY_ID['f-oreo']);
+  check('guarda producto favorito', Account.isFavorite('f-oreo') && Account.getFavorites().length === 1);
+  Account.signOut();
+  check('al cerrar sesión oculta favoritos y búsquedas', !Account.isLoggedIn() && Account.getFavorites().length === 0);
+  const reLogin = await Account.signIn('usuario@topcesta.es', 'clave123');
+  check('al volver a iniciar sesión recupera favoritos y búsquedas', reLogin.ok && Account.isFavorite('f-oreo') && Account.isSearchSaved('Aceite oliva Hojiblanca'));
+
   console.log('\n──────────────────────────────');
   console.log('✔ ' + passed + ' pruebas superadas · ✘ ' + failed + ' fallidas');
   process.exit(failed ? 1 : 0);
