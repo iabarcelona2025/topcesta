@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Actualizador diario de precios para TopCesta / CestaViva.
 
-1. Consulta precios reales de varias cadenas de supermercados en España
-   (Mercadona catálogo completo + búsquedas en Consum, Dia, Alcampo y Carrefour
-   con degradación segura si alguna cadena bloquea peticiones desde datacenter).
-2. Actualiza la tabla `precios_supermercados` en Supabase mediante upsert compuesto.
-3. Genera `data/precios-actualizados.json` para que la web en GitHub Pages muestre
-   precios reales actualizados sin necesidad de proxy externo ni problemas de CORS.
+1. Descarga el catálogo completo de Mercadona vía su API pública.
+2. Consulta precios reales en Consum, Dia, Alcampo, Aldi, Lidl y Carrefour
+   en paralelo usando `supermercapy` (clientes tipados para sus APIs públicas),
+   con degradación segura si alguna cadena bloquea IPs de datacenter.
+3. Actualiza la tabla `precios_supermercados` en Supabase mediante upsert compuesto.
+4. Genera `data/precios-actualizados.json` para que la web en GitHub Pages muestre
+   precios reales actualizados de todas las cadenas conectadas.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
 import os
@@ -21,6 +23,20 @@ from urllib.parse import urlparse
 
 import requests
 from supabase import Client, create_client
+
+try:
+    from supermercapy import (
+        Alcampo,
+        Aldi,
+        Capability,
+        Carrefour,
+        Consum,
+        Dia,
+        Lidl,
+    )
+    HAS_SUPERMERCAPY = True
+except Exception:
+    HAS_SUPERMERCAPY = False
 
 DEFAULT_CODIGOS_POSTALES = ["08015"]
 
@@ -36,24 +52,20 @@ CP_PREFIX_TO_WAREHOUSE = {
 }
 
 MERCADONA_API_BASE = "https://tienda.mercadona.es/api/categories/"
-CONSUM_SEARCH_API = "https://tienda.consum.es/api/rest/V1.0/catalog/product"
-DIA_SEARCH_API = "https://www.dia.es/api/v1/search-back/search/reduced"
-ALCAMPO_SEARCH_API = "https://www.compraonline.alcampo.es/api/v5/products/search"
-CARREFOUR_SEARCH_API = "https://www.carrefour.es/search-api/query/v1/search"
-
 REQUEST_TIMEOUT = 15
 UPSERT_BATCH_SIZE = 200
 SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "precios-actualizados.json"
 
-# Términos clave para enriquecer el catálogo en cadenas con API de búsqueda
+# Términos clave para construir un catálogo rico y comparable en todas las cadenas
 SEARCH_QUERIES = [
-    "Leche semidesnatada 1L Central Lechera Asturiana",
     "Leche semidesnatada 1L",
+    "Central Lechera Asturiana",
     "Oreo 220g",
     "Nutella 400g",
     "Coca-Cola 1.5L",
-    "Aceite oliva virgen extra Carbonell 1L",
-    "Aceite oliva virgen extra 1L",
+    "Aceite oliva virgen extra",
+    "Aceite oliva Carbonell",
+    "Aceite oliva Hojiblanca",
     "Detergente Ariel",
     "Detergente lavadora",
     "Colgate 75ml",
@@ -61,13 +73,37 @@ SEARCH_QUERIES = [
     "Papel higienico 12 rollos",
     "Gel de ducha 750ml",
     "Espaguetis 500g",
+    "ColaCao",
     "Huevos camperos",
     "Pan de molde",
     "Arroz redondo 1kg",
     "Atun claro aceite oliva",
     "Cafe molido natural",
     "Agua mineral 1.5L",
+    "Tomate frito",
+    "Mantequilla",
+    "Queso semicurado",
+    "Jamon cocido",
+    "Pechuga de pollo",
+    "Cerveza lata",
+    "Galletas Maria",
+    "Azucar blanco 1kg",
+    "Harina de trigo 1kg",
+    "Lentejas",
+    "Patatas fritas",
+    "Zumo de naranja",
+    "Suavizante ropa",
 ]
+
+CHAIN_LABELS = {
+    "mercadona": "Mercadona",
+    "consum": "Consum",
+    "dia": "Dia",
+    "alcampo": "Alcampo",
+    "aldi": "Aldi",
+    "lidl": "Lidl",
+    "carrefour": "Carrefour",
+}
 
 
 def resolve_warehouse(cp: str) -> str:
@@ -128,7 +164,7 @@ def fetch_mercadona_products(
     session: requests.Session,
     max_categories: Optional[int] = None,
 ) -> tuple[List[Dict], List[Dict]]:
-    """Descarga el catálogo real de Mercadona. Devuelve (db_records, snapshot_items)."""
+    """Descarga el catálogo real completo de Mercadona."""
     wh = resolve_warehouse(cp)
     params = {"lang": "es", "wh": wh}
 
@@ -207,228 +243,79 @@ def fetch_mercadona_products(
                     "url": prod_url,
                 }
 
-        time.sleep(0.08)
+        time.sleep(0.06)
 
     return list(by_key.values()), list(snap_by_id.values())
 
 
-def fetch_consum_products(cp: str, session: requests.Session) -> tuple[List[Dict], List[Dict]]:
-    """Consulta la API pública de catálogo de Consum para términos clave."""
+def fetch_via_supermercapy(chain_id: str, client_cls, cp: str) -> tuple[List[Dict], List[Dict]]:
+    """Consulta una cadena usando su cliente tipado de supermercapy."""
+    label = CHAIN_LABELS[chain_id]
+    prefix = chain_id[:4].upper()
     now_iso = datetime.now(timezone.utc).isoformat()
     by_key: Dict[tuple[str, str, str], Dict] = {}
     snap_by_id: Dict[str, Dict] = {}
 
-    for query in SEARCH_QUERIES:
-        try:
-            resp = session.get(
-                CONSUM_SEARCH_API,
-                params={"q": query, "limit": 20, "offset": 0, "showRecommendations": "false"},
-                timeout=REQUEST_TIMEOUT,
-            )
-            if not resp.ok:
-                continue
-            data = resp.json()
-        except Exception:
-            continue
+    # Instanciar cliente enlazado al código postal si la cadena lo soporta
+    client = None
+    try:
+        if client_cls.supports(Capability.POSTAL_CODE):
+            try:
+                client = client_cls.from_postal_code(cp)
+            except Exception:
+                client = client_cls()
+        else:
+            client = client_cls()
+    except Exception as exc:
+        print(f"[AVISO] {chain_id}: no se pudo inicializar cliente ({exc})", file=sys.stderr)
+        return [], []
 
-        for prod in data.get("products", []) or []:
-            pdata = prod.get("productData") or {}
-            nombre = str(pdata.get("name") or pdata.get("description") or "").strip()
-            brand = str((pdata.get("brand") or {}).get("name") or "").strip()
-            ean = str(prod.get("ean") or f"CONS-{prod.get('id') or prod.get('code')}").strip()
-            prices = (prod.get("priceData") or {}).get("prices") or []
-            precio = None
-            for pr in prices:
-                val = (pr.get("value") or {}).get("centAmount")
-                precio = _safe_float(val)
-                if precio is not None:
+    consecutive_errors = 0
+    with client:
+        for query in SEARCH_QUERIES:
+            try:
+                page = client.search_products(query, page_size=20)
+                consecutive_errors = 0
+            except Exception as exc:
+                consecutive_errors += 1
+                if consecutive_errors >= 3:
+                    print(f"[AVISO] {chain_id}: abortando tras 3 errores seguidos ({exc})", file=sys.stderr)
                     break
-            if precio is None or not nombre:
                 continue
 
-            full_name = f"{brand} {nombre}".strip() if brand and brand.lower() not in nombre.lower() else nombre
-            by_key[(ean, "Consum", cp)] = {
-                "ean": ean,
-                "producto": full_name,
-                "supermercado": "Consum",
-                "precio": precio,
-                "codigo_postal": cp,
-                "updated_at": now_iso,
-            }
-            snap_by_id[ean] = {
-                "c": "consum",
-                "n": full_name,
-                "b": brand,
-                "p": precio,
-                "u": str(pdata.get("format") or "").strip(),
-                "e": ean if ean.isdigit() and len(ean) == 13 else "",
-                "url": pdata.get("url") or "https://tienda.consum.es/",
-            }
-        time.sleep(0.1)
+            for prod in getattr(page, "products", ()) or ():
+                precio = _safe_float(getattr(getattr(prod, "price", None), "amount", None))
+                nombre = str(getattr(prod, "name", "") or "").strip()
+                if precio is None or not nombre:
+                    continue
 
-    return list(by_key.values()), list(snap_by_id.values())
+                brand = str(getattr(prod, "brand", "") or "").strip()
+                raw_ean = str(getattr(prod, "ean", "") or "").strip()
+                pid = str(getattr(prod, "id", "") or "").strip()
+                ean = raw_ean if raw_ean else f"{prefix}-{pid}"
+                if not ean:
+                    continue
 
+                formato = str(getattr(prod, "pack_size_text", "") or "").strip()
+                prod_url = str(getattr(prod, "url", "") or "").strip()
 
-def fetch_dia_products(cp: str, session: requests.Session) -> tuple[List[Dict], List[Dict]]:
-    """Consulta la API de búsqueda de Dia para términos clave."""
-    now_iso = datetime.now(timezone.utc).isoformat()
-    by_key: Dict[tuple[str, str, str], Dict] = {}
-    snap_by_id: Dict[str, Dict] = {}
-
-    for query in SEARCH_QUERIES:
-        try:
-            resp = session.get(
-                DIA_SEARCH_API,
-                params={"q": query, "page": 1},
-                timeout=REQUEST_TIMEOUT,
-            )
-            if not resp.ok:
-                continue
-            data = resp.json()
-        except Exception:
-            continue
-
-        items = data.get("search_items") or data.get("products") or []
-        for prod in items:
-            nombre = str(prod.get("display_name") or prod.get("name") or "").strip()
-            prices = prod.get("prices") or {}
-            precio = _safe_float(prices.get("price") or prod.get("price"))
-            if precio is None or not nombre:
-                continue
-
-            sku = str(prod.get("object_id") or prod.get("sku_id") or prod.get("id") or "").strip()
-            ean = str(prod.get("ean") or f"DIA-{sku}").strip()
-            brand = str(prod.get("brand") or "").strip()
-            rel_url = str(prod.get("url") or "").strip()
-            prod_url = f"https://www.dia.es{rel_url}" if rel_url.startswith("/") else (rel_url or "https://www.dia.es/")
-
-            by_key[(ean, "Dia", cp)] = {
-                "ean": ean,
-                "producto": nombre,
-                "supermercado": "Dia",
-                "precio": precio,
-                "codigo_postal": cp,
-                "updated_at": now_iso,
-            }
-            snap_by_id[ean] = {
-                "c": "dia",
-                "n": nombre,
-                "b": brand,
-                "p": precio,
-                "u": str(prices.get("measure_unit") or "").strip(),
-                "e": ean if ean.isdigit() and len(ean) == 13 else "",
-                "url": prod_url,
-            }
-        time.sleep(0.1)
-
-    return list(by_key.values()), list(snap_by_id.values())
-
-
-def fetch_alcampo_products(cp: str, session: requests.Session) -> tuple[List[Dict], List[Dict]]:
-    """Consulta la API de búsqueda de Alcampo para términos clave."""
-    now_iso = datetime.now(timezone.utc).isoformat()
-    by_key: Dict[tuple[str, str, str], Dict] = {}
-    snap_by_id: Dict[str, Dict] = {}
-
-    for query in SEARCH_QUERIES:
-        try:
-            resp = session.get(
-                ALCAMPO_SEARCH_API,
-                params={"term": query, "offset": 0, "limit": 20},
-                timeout=REQUEST_TIMEOUT,
-            )
-            if not resp.ok:
-                continue
-            data = resp.json()
-        except Exception:
-            continue
-
-        entities = (data.get("entities") or {}).get("product") or {}
-        products = list(entities.values()) if isinstance(entities, dict) else (data.get("products") or [])
-        for prod in products:
-            nombre = str(prod.get("name") or "").strip()
-            price_obj = prod.get("price") or {}
-            precio = _safe_float((price_obj.get("current") or {}).get("amount") if isinstance(price_obj, dict) else price_obj)
-            if precio is None or not nombre:
-                continue
-
-            pid = str(prod.get("productId") or prod.get("retailerProductId") or prod.get("id") or "").strip()
-            ean = str(prod.get("ean") or f"ALC-{pid}").strip()
-            brand = str(prod.get("brand") or "").strip()
-            size = prod.get("size") or {}
-            formato = str(size.get("value") or "") if isinstance(size, dict) else str(size or "")
-
-            by_key[(ean, "Alcampo", cp)] = {
-                "ean": ean,
-                "producto": nombre,
-                "supermercado": "Alcampo",
-                "precio": precio,
-                "codigo_postal": cp,
-                "updated_at": now_iso,
-            }
-            snap_by_id[ean] = {
-                "c": "alcampo",
-                "n": nombre,
-                "b": brand,
-                "p": precio,
-                "u": formato.strip(),
-                "e": ean if ean.isdigit() and len(ean) == 13 else "",
-                "url": f"https://www.compraonline.alcampo.es/products/{pid}" if pid else "https://www.compraonline.alcampo.es/",
-            }
-        time.sleep(0.1)
-
-    return list(by_key.values()), list(snap_by_id.values())
-
-
-def fetch_carrefour_products(cp: str, session: requests.Session) -> tuple[List[Dict], List[Dict]]:
-    """Intenta consultar la API de búsqueda de Carrefour (puede estar protegida por Akamai)."""
-    now_iso = datetime.now(timezone.utc).isoformat()
-    by_key: Dict[tuple[str, str, str], Dict] = {}
-    snap_by_id: Dict[str, Dict] = {}
-
-    for query in SEARCH_QUERIES[:10]:
-        try:
-            resp = session.get(
-                CARREFOUR_SEARCH_API,
-                params={"query": query, "scope": "desktop", "lang": "es", "rows": 12, "start": 0, "origin": "default"},
-                timeout=REQUEST_TIMEOUT,
-            )
-            if not resp.ok:
-                break
-            data = resp.json()
-        except Exception:
-            break
-
-        docs = ((data.get("content") or {}).get("docs")) or []
-        for prod in docs:
-            nombre = str(prod.get("display_name") or "").strip()
-            precio = _safe_float(prod.get("active_price") or prod.get("app_price"))
-            if precio is None or not nombre:
-                continue
-
-            ean = str(prod.get("ean13") or f"CRF-{prod.get('product_id')}").strip()
-            brand = str(prod.get("brand") or "").strip()
-            rel_url = str(prod.get("url") or "").strip()
-            prod_url = f"https://www.carrefour.es{rel_url}" if rel_url.startswith("/") else (rel_url or "https://www.carrefour.es/")
-
-            by_key[(ean, "Carrefour", cp)] = {
-                "ean": ean,
-                "producto": nombre,
-                "supermercado": "Carrefour",
-                "precio": precio,
-                "codigo_postal": cp,
-                "updated_at": now_iso,
-            }
-            snap_by_id[ean] = {
-                "c": "carrefour",
-                "n": nombre,
-                "b": brand,
-                "p": precio,
-                "u": "",
-                "e": ean if ean.isdigit() and len(ean) == 13 else "",
-                "url": prod_url,
-            }
-        time.sleep(0.1)
+                by_key[(ean, label, cp)] = {
+                    "ean": ean,
+                    "producto": nombre,
+                    "supermercado": label,
+                    "precio": precio,
+                    "codigo_postal": cp,
+                    "updated_at": now_iso,
+                }
+                snap_by_id[ean] = {
+                    "c": chain_id,
+                    "n": nombre,
+                    "b": brand,
+                    "p": precio,
+                    "u": formato,
+                    "e": raw_ean if raw_ean.isdigit() and len(raw_ean) == 13 else "",
+                    "url": prod_url,
+                }
 
     return list(by_key.values()), list(snap_by_id.values())
 
@@ -459,17 +346,9 @@ def upsert_prices(supabase: Client, records: List[Dict]) -> int:
             except Exception as exc:
                 msg = str(exc)
                 if include_updated_at and "updated_at" in msg:
-                    print(
-                        "[AVISO] La tabla precios_supermercados no tiene columna updated_at; reintentando sin ella.",
-                        file=sys.stderr,
-                    )
                     include_updated_at = False
                     continue
                 if use_composite_conflict and ("42P10" in msg or "ON CONFLICT" in msg or "unique" in msg.lower()):
-                    print(
-                        "[AVISO] Falta índice único (ean, supermercado, codigo_postal); reintentando upsert estándar.",
-                        file=sys.stderr,
-                    )
                     use_composite_conflict = False
                     continue
                 raise
@@ -501,31 +380,41 @@ def actualizar_precios_cp(
     max_categories: Optional[int] = None,
     write_json: bool = True,
 ) -> int:
-    session = build_session()
     all_db_records: List[Dict] = []
     all_snap_items: List[Dict] = []
     chains_ok: List[str] = []
 
-    fetchers = [
-        ("mercadona", lambda: fetch_mercadona_products(cp, session=session, max_categories=max_categories)),
-        ("consum", lambda: fetch_consum_products(cp, session=session)),
-        ("dia", lambda: fetch_dia_products(cp, session=session)),
-        ("alcampo", lambda: fetch_alcampo_products(cp, session=session)),
-        ("carrefour", lambda: fetch_carrefour_products(cp, session=session)),
+    tasks = [
+        ("mercadona", lambda: fetch_mercadona_products(cp, session=build_session(), max_categories=max_categories)),
     ]
+    if HAS_SUPERMERCAPY:
+        for cid, cls in [
+            ("consum", Consum),
+            ("dia", Dia),
+            ("alcampo", Alcampo),
+            ("aldi", Aldi),
+            ("lidl", Lidl),
+            ("carrefour", Carrefour),
+        ]:
+            tasks.append((cid, lambda c=cid, k=cls: fetch_via_supermercapy(c, k, cp)))
+    else:
+        print("[AVISO] supermercapy no está instalado; solo se consultará Mercadona.", file=sys.stderr)
 
-    for chain_id, fn in fetchers:
-        try:
-            db_recs, snap_recs = fn()
-            if db_recs:
-                all_db_records.extend(db_recs)
-                all_snap_items.extend(snap_recs)
-                chains_ok.append(chain_id)
-                print(f"[OK] {chain_id}: {len(db_recs)} productos obtenidos.")
-            else:
-                print(f"[AVISO] {chain_id}: 0 productos obtenidos (API sin resultados o bloqueada).", file=sys.stderr)
-        except Exception as exc:
-            print(f"[AVISO] {chain_id}: error consultando API ({exc}); continuando con el resto.", file=sys.stderr)
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        future_map = {pool.submit(fn): cid for cid, fn in tasks}
+        for fut in as_completed(future_map):
+            cid = future_map[fut]
+            try:
+                db_recs, snap_recs = fut.result()
+                if db_recs:
+                    all_db_records.extend(db_recs)
+                    all_snap_items.extend(snap_recs)
+                    chains_ok.append(cid)
+                    print(f"[OK] {cid}: {len(db_recs)} productos obtenidos.")
+                else:
+                    print(f"[AVISO] {cid}: 0 productos obtenidos.", file=sys.stderr)
+            except Exception as exc:
+                print(f"[AVISO] {cid}: error consultando API ({exc}); continuando.", file=sys.stderr)
 
     if write_json and all_snap_items:
         write_snapshot(all_snap_items, chains_ok, cp)
@@ -539,7 +428,7 @@ def actualizar_precios_cp(
         return len(all_db_records)
 
     updated = upsert_prices(supabase, all_db_records)
-    print(f"[OK] CP {cp}: {updated} precios actualizados en Supabase ({', '.join(chains_ok)}).")
+    print(f"[OK] CP {cp}: {updated} precios actualizados en Supabase ({', '.join(sorted(chains_ok))}).")
     return updated
 
 
