@@ -124,10 +124,10 @@ const PriceSource = (() => {
     const compact = text.replace(/[\s-]+/g, '');
     for (let i = 0; i < tokens.length; ) {
       const t = tokens[i];
-      if (hasWordPrefix(text, t)) {
-        i += 1;
-      } else if (i + 1 < tokens.length && hasWordPrefix(text, t + tokens[i + 1])) {
+      if (i + 1 < tokens.length && hasWordPrefix(text, t + tokens[i + 1])) {
         i += 2;
+      } else if (hasWordPrefix(text, t)) {
+        i += 1;
       } else if (t.length >= 6 && compact.indexOf(t) !== -1) {
         i += 1;
       } else {
