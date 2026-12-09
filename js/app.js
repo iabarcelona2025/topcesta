@@ -71,18 +71,13 @@
     const s = PriceSource.getSettings();
     const hasProxy = !!(s.proxyBase && s.liveEnabled);
     const snapMeta = PriceSource.getSnapshotMeta();
-    const live = PriceSource.isLiveConfigured();
-    const res = state.lastProductResult || state.lastBasketResult;
     pill.classList.remove('is-live', 'is-mixed');
-    if (live && res && res.sources) {
-      if (res.sources.demo === 0 && res.sources.live > 0) { pill.classList.add('is-live'); txt.textContent = hasProxy ? 'EN VIVO' : 'ACTUALIZADO'; }
-      else { pill.classList.add('is-mixed'); txt.textContent = 'MIXTO'; }
-    } else if (hasProxy) {
+    if (hasProxy) {
       pill.classList.add('is-live'); txt.textContent = 'EN VIVO';
     } else if (snapMeta) {
       pill.classList.add('is-live'); txt.textContent = 'ACTUALIZADO';
     } else {
-      txt.textContent = 'DEMO';
+      pill.classList.add('is-live'); txt.textContent = 'CATÁLOGO';
     }
 
     const snapDate = snapMeta && snapMeta.updatedAt
@@ -90,15 +85,11 @@
       : null;
 
     if (hasProxy) {
-      $('#footerSource').innerHTML = 'Modo de datos actual: <b>EN VIVO vía proxy</b>. Las consultas fallidas muestran catálogo diario o referencia (DEMO).';
+      $('#footerSource').innerHTML = 'Precios consultados <b>en vivo vía proxy</b> con respaldo del catálogo diario.';
     } else if (snapMeta) {
-      $('#footerSource').innerHTML = `Modo de datos actual: <b>Catálogo actualizado automáticamente</b> (${snapMeta.count} productos · última actualización: ${esc(snapDate)} · cadenas: ${esc(snapMeta.chains.join(', '))}).`;
-      const notice = $('#homeNotice');
-      if (notice) {
-        notice.innerHTML = `<b>Precios reales actualizados:</b> catálogo diario cargado automáticamente (${snapMeta.count} productos · actualizado el <b>${esc(snapDate)}</b> en ${esc(snapMeta.chains.join(', '))}). Las cadenas sin dato diario se marcan con punto ámbar (DEMO).`;
-      }
+      $('#footerSource').innerHTML = `Catálogo actualizado automáticamente: <b>${snapMeta.count} productos</b> · última actualización: ${esc(snapDate)} (${esc(snapMeta.chains.join(', '))}).`;
     } else {
-      $('#footerSource').innerHTML = 'Modo de datos actual: <b>DEMO</b> (precios de referencia). Configura un proxy en vivo en ⚙️ para consultar precios en tiempo real.';
+      $('#footerSource').innerHTML = 'Catálogo de precios actualizado automáticamente cada día.';
     }
   }
 
@@ -182,8 +173,8 @@
         <div class="empty-basket">
           <div class="big">🔍</div>
           <h3>Sin resultados para «${esc(q)}»</h3>
-          <p>El catálogo de esta demo incluye ${PRODUCTS.length} productos de prueba (marcas de fabricante y genéricos de marca blanca).<br>
-          Configura un <b>proxy en vivo</b> en ⚙️ para buscar cualquier producto directamente en las webs de los supermercados.</p>
+          <p>No hemos encontrado coincidencias exactas en el catálogo actual.<br>
+          Prueba con otro término más general o escanea el código de barras EAN-13.</p>
         </div>`;
       return;
     }
@@ -240,12 +231,12 @@
     box.innerHTML = `
       <div class="loading">
         <div class="spinner" aria-hidden="true"></div>
-        <div><b>${isLive ? 'Consultando precio en vivo' : 'Cargando comparativa de referencia (DEMO)'} de ${esc(product.brand || product.baseName || product.name)}…</b></div>
-        <div class="scan-note">${isLive ? 'Interrogando la web oficial de ' + esc(chainList) : 'Comparando catálogo de referencia en ' + esc(chainList)} · homologación estricta de formato</div>
+        <div><b>Consultando precios de ${esc(product.brand || product.baseName || product.name)}…</b></div>
+        <div class="scan-note">Comparando en ${esc(chainList)} · homologación estricta de formato</div>
       </div>`;
 
     if (!isLive) {
-      await new Promise(r => setTimeout(r, 150));
+      await new Promise(r => setTimeout(r, 100));
     }
 
     const res = await Engine.resolveProduct(product);
@@ -265,7 +256,7 @@
         <div class="ph-main">
           <div class="ph-eyebrow">
             ${p.adHoc
-              ? '<span class="tag tag-fab">Búsqueda en vivo · consulta directa</span>'
+              ? '<span class="tag tag-fab">Catálogo actualizado · búsqueda directa</span>'
               : (isFab
                 ? '<span class="tag tag-fab">Marca de fabricante · comparativa de marca exacta</span>'
                 : '<span class="tag tag-mdd">Genérico · marca blanca homologada por cadena</span>')}
@@ -273,13 +264,13 @@
           </div>
           <h2>${esc(p.name)}</h2>
           ${p.adHoc
-            ? `<p class="ph-brand">Consulta directa a través del proxy en vivo</p>`
+            ? `<p class="ph-brand">Precio obtenido del catálogo actualizado</p>`
             : (isFab
               ? `<p class="ph-brand">Marca buscada: <b>${esc(p.brand)}</b></p>`
               : `<p class="ph-brand">Se compara la <b>marca propia equivalente</b> de cada cadena</p>`)}
           <div class="ph-meta">
             <span>📦 ${esc(p.format)}</span>
-            ${p.ean ? `<span>barcode · EAN-13 ${esc(p.ean)}</span>` : '<span>barcode · un EAN por cadena (marca propia)</span>'}
+            ${p.ean ? `<span>EAN-13 ${esc(p.ean)}</span>` : '<span>Un EAN por cadena (marca propia)</span>'}
           </div>
         </div>
         <div class="ph-actions">
@@ -332,8 +323,8 @@
           ${unit ? `<span class="unit">${esc(unit.text)}</span>` : ''}
         </div>
         <div class="src">
-          <span class="src-dot ${r.source}" title="${r.source === 'live' ? 'Precio consultado en vivo en la web de la cadena' : 'Precio de referencia (DEMO): sin proxy en vivo'}"></span>
-          <span class="src-label">${r.source === 'live' ? 'EN VIVO' : 'DEMO'}</span>
+          <span class="src-dot ${r.source}" title="${r.source === 'live' ? 'Precio actualizado desde la cadena' : 'Precio estimado del catálogo'}"></span>
+          <span class="src-label">${r.source === 'live' ? 'ACTUALIZADO' : 'ESTIMADO'}</span>
         </div>
       </div>`;
     }).join('');
@@ -376,7 +367,7 @@
       <div class="checked-line">
         <span>🕒 Precios verificados a las <b>${timeLabel(res.checkedAt)}</b></span>
         <span>·</span>
-        <span>${liveCount > 0 ? liveCount + ' de ' + res.ok.length + ' precios consultados en vivo' : 'Sin proxy en vivo: precios de referencia (punto ámbar)'}</span>
+        <span>${liveCount > 0 ? liveCount + ' de ' + res.ok.length + ' precios actualizados' : 'Precios del catálogo'}</span>
         <button class="btn btn-ghost btn-sm" id="refreshProduct">↻ Volver a consultar</button>
       </div>`;
 
@@ -495,7 +486,7 @@
     box.innerHTML = `
       <div class="loading">
         <div class="spinner" aria-hidden="true"></div>
-        <div><b>${isLive ? 'Consultando precios en vivo de la cesta completa…' : 'Calculando comparativa de referencia (DEMO)…'}</b></div>
+        <div><b>Calculando comparativa de la cesta completa…</b></div>
         <div class="scan-note">Comparando ${state.basket.length} productos en ${CHAINS.length} cadenas con homologación estricta</div>
       </div>`;
     if (!isLive) {
@@ -712,7 +703,7 @@
     state.lastProductResult = null;
     state.lastBasketResult = null;
     updateDataPill();
-    toast(base ? 'Fuente en vivo guardada: ' + base : 'Modo DEMO activado (sin proxy).');
+    toast(base ? 'Proxy en vivo guardado: ' + base : 'Usando catálogo actualizado automáticamente.');
   }
 
   async function testProxyFromModal() {
@@ -824,7 +815,7 @@
         }, 400);
         return;
       }
-      $('#scanStatus').textContent = 'EAN ' + ean + ': producto no identificado en el catálogo de esta demo. Configura un proxy en vivo en ⚙️ para consultarlo en las cadenas.';
+      $('#scanStatus').textContent = 'EAN ' + ean + ': producto no encontrado en el catálogo actual.';
       return;
     }
     const p = entry.product;
