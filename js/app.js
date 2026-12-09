@@ -68,20 +68,38 @@
   /* ---------- Píldora de origen de datos ---------- */
   function updateDataPill() {
     const pill = $('#dataPill'), txt = $('#dataPillText');
+    const s = PriceSource.getSettings();
+    const hasProxy = !!(s.proxyBase && s.liveEnabled);
+    const snapMeta = PriceSource.getSnapshotMeta();
     const live = PriceSource.isLiveConfigured();
     const res = state.lastProductResult || state.lastBasketResult;
     pill.classList.remove('is-live', 'is-mixed');
     if (live && res && res.sources) {
-      if (res.sources.demo === 0 && res.sources.live > 0) { pill.classList.add('is-live'); txt.textContent = 'EN VIVO'; }
+      if (res.sources.demo === 0 && res.sources.live > 0) { pill.classList.add('is-live'); txt.textContent = hasProxy ? 'EN VIVO' : 'ACTUALIZADO'; }
       else { pill.classList.add('is-mixed'); txt.textContent = 'MIXTO'; }
-    } else if (live) {
-      pill.classList.add('is-mixed'); txt.textContent = 'EN VIVO*';
+    } else if (hasProxy) {
+      pill.classList.add('is-live'); txt.textContent = 'EN VIVO';
+    } else if (snapMeta) {
+      pill.classList.add('is-live'); txt.textContent = 'ACTUALIZADO';
     } else {
       txt.textContent = 'DEMO';
     }
-    $('#footerSource').innerHTML = live
-      ? 'Modo de datos actual: <b>EN VIVO vía proxy</b>. Las consultas fallidas muestran precio de referencia (DEMO) señalado con punto ámbar.'
-      : 'Modo de datos actual: <b>DEMO</b> (precios de referencia). Configura un proxy en vivo en ⚙️ para consultar precios en tiempo real.';
+
+    const snapDate = snapMeta && snapMeta.updatedAt
+      ? new Date(snapMeta.updatedAt).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })
+      : null;
+
+    if (hasProxy) {
+      $('#footerSource').innerHTML = 'Modo de datos actual: <b>EN VIVO vía proxy</b>. Las consultas fallidas muestran catálogo diario o referencia (DEMO).';
+    } else if (snapMeta) {
+      $('#footerSource').innerHTML = `Modo de datos actual: <b>Catálogo actualizado automáticamente</b> (${snapMeta.count} productos · última actualización: ${esc(snapDate)} · cadenas: ${esc(snapMeta.chains.join(', '))}).`;
+      const notice = $('#homeNotice');
+      if (notice) {
+        notice.innerHTML = `<b>Precios reales actualizados:</b> catálogo diario cargado automáticamente (${snapMeta.count} productos · actualizado el <b>${esc(snapDate)}</b> en ${esc(snapMeta.chains.join(', '))}). Las cadenas sin dato diario se marcan con punto ámbar (DEMO).`;
+      }
+    } else {
+      $('#footerSource').innerHTML = 'Modo de datos actual: <b>DEMO</b> (precios de referencia). Configura un proxy en vivo en ⚙️ para consultar precios en tiempo real.';
+    }
   }
 
   /* ---------- Navegación entre vistas ---------- */
@@ -112,18 +130,18 @@
   }
 
   /* ---------- Búsqueda ---------- */
-  function createAdHocProduct(query, ean) {
+  function createAdHocProduct(query, ean, extra) {
     const cleanEan = ean ? String(ean).replace(/\D/g, '') : '';
     const id = 'live-' + (cleanEan || Engine.normalize(query).replace(/\s+/g, '-').slice(0, 40) || Date.now());
     const p = {
       id,
       ean: cleanEan || null,
-      name: cleanEan ? ('Producto EAN ' + cleanEan) : query,
-      baseName: cleanEan ? '' : query,
-      brand: null,
+      name: (extra && extra.name) || (cleanEan ? ('Producto EAN ' + cleanEan) : query),
+      baseName: (extra && extra.baseName) || (cleanEan ? '' : query),
+      brand: (extra && extra.brand) || null,
       brandType: 'fabricante',
-      category: 'Búsqueda en vivo',
-      format: 'Formato consultado en vivo',
+      category: (extra && extra.category) || 'Catálogo actualizado',
+      format: (extra && extra.format) || 'Formato consultado en vivo',
       adHoc: true
     };
     PRODUCT_BY_ID[id] = p;
@@ -137,6 +155,22 @@
     const matches = Engine.searchCatalog(q);
 
     if (matches.length === 0) {
+      if (PriceSource.hasSnapshot()) {
+        const snapMatches = PriceSource.searchSnapshot(q, 6);
+        if (snapMatches.length === 1) {
+          const it = snapMatches[0];
+          compareProduct(createAdHocProduct(it.n, it.e || '', { name: it.n, baseName: it.n, brand: it.b || null, format: it.u || 'Unidad' }));
+          return;
+        }
+        if (snapMatches.length > 1) {
+          const pickerMatches = snapMatches.map(it => ({
+            product: createAdHocProduct(it.n, it.e || '', { name: it.n, baseName: it.n, brand: it.b || null, format: it.u || 'Unidad' }),
+            score: 20
+          }));
+          renderPicker(q, pickerMatches);
+          return;
+        }
+      }
       if (PriceSource.isLiveConfigured()) {
         const digits = q.replace(/\D/g, '');
         const adHoc = createAdHocProduct(q, digits.length === 13 ? digits : '');
@@ -865,6 +899,7 @@
     bindEvents();
     renderBasketBadge();
     updateDataPill();
+    PriceSource.loadSnapshot().then(() => updateDataPill());
   }
 
   document.addEventListener('DOMContentLoaded', init);
