@@ -299,10 +299,15 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .pr-flag.best { background: var(--good); color: #fff; }
 [data-theme="dark"] .pr-flag.best { color: #0b1220; }
 .pr-flag.worst { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad-border); }
-.src-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; }
-.src-dot.demo { background: var(--warn); }
+.src { display: inline-flex; align-items: center; gap: 5px; justify-self: end; padding: 4px 8px; border-radius: 999px; white-space: nowrap; }
+.src.is-live { background: var(--good-soft); color: var(--good); border: 1px solid var(--good-border); }
+.src.is-stale { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad-border); }
+.src-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.src-dot.demo { background: var(--bad); }
 .src-dot.live { background: var(--good); }
-.src-label { font-size: 10.5px; font-weight: 700; color: var(--text-3); letter-spacing: .04em; }
+.src-label { font-size: 11px; font-weight: 800; letter-spacing: .03em; }
+.price-row.is-stale { border-color: var(--bad-border); }
+.stale-tag { display: block; font-size: 10.5px; font-weight: 700; color: var(--bad); margin-top: 2px; }
 
 /* Barra visual relativa al precio más caro */
 .price-bar { height: 6px; border-radius: 999px; background: var(--neutral-soft); margin-top: 8px; overflow: hidden; width: 100%; max-width: 260px; }

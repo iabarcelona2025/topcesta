@@ -123,7 +123,7 @@
   /* ---------- Búsqueda ---------- */
   function createAdHocProduct(query, ean, extra) {
     const cleanEan = ean ? String(ean).replace(/\D/g, '') : '';
-    const id = 'live-' + (cleanEan || Engine.normalize(query).replace(/\s+/g, '-').slice(0, 40) || Date.now());
+    const id = 'live-' + (cleanEan || Engine.normalize(query + ' ' + ((extra && extra.format) || '')).replace(/\s+/g, '-').slice(0, 48) || Date.now());
     const p = {
       id,
       ean: cleanEan || null,
@@ -133,6 +133,7 @@
       brandType: 'fabricante',
       category: (extra && extra.category) || 'Catálogo actualizado',
       format: (extra && extra.format) || 'Formato consultado en vivo',
+      minPrice: (extra && extra.minPrice) || null,
       adHoc: true
     };
     PRODUCT_BY_ID[id] = p;
@@ -143,26 +144,39 @@
     const q = (query || '').trim();
     if (!q) { toast('Escribe un producto, una marca o un código EAN-13.'); return; }
 
-    const matches = Engine.searchCatalog(q);
+    const catalogMatches = Engine.searchCatalog(q);
 
-    if (matches.length === 0) {
-      if (PriceSource.hasSnapshot()) {
-        const snapMatches = PriceSource.searchSnapshot(q, 6);
-        if (snapMatches.length === 1) {
-          const it = snapMatches[0];
-          compareProduct(createAdHocProduct(it.n, it.e || '', { name: it.n, baseName: it.n, brand: it.b || null, format: it.u || 'Unidad' }));
-          return;
-        }
-        if (snapMatches.length > 1) {
-          const pickerMatches = snapMatches.map(it => ({
-            product: createAdHocProduct(it.n, it.e || '', { name: it.n, baseName: it.n, brand: it.b || null, format: it.u || 'Unidad' }),
-            score: 20
-          }));
-          renderPicker(q, pickerMatches);
-          return;
-        }
-      }
-      if (PriceSource.isLiveConfigured()) {
+    // Coincidencia exacta por EAN-13 → abrir directamente sin ambigüedad
+    if (catalogMatches.length === 1 && catalogMatches[0].byEan) {
+      compareProduct(catalogMatches[0].product.id);
+      return;
+    }
+
+    // Combinar catálogo base + catálogo diario actualizado (4.600+ productos reales)
+    const combined = catalogMatches.slice();
+    const seen = new Set(combined.map(m => Engine.normalize((m.product.brand || '') + ' ' + m.product.name + ' ' + (m.product.format || ''))));
+
+    if (PriceSource.hasSnapshot()) {
+      const snapMatches = PriceSource.searchSnapshot(q, 12);
+      snapMatches.forEach(it => {
+        const key = Engine.normalize((it.b || '') + ' ' + it.n + ' ' + (it.u || ''));
+        if (seen.has(key)) return;
+        seen.add(key);
+        const prod = createAdHocProduct(it.n, it.e || '', {
+          name: it.n,
+          baseName: it.n,
+          brand: it.b || null,
+          format: it.u || 'Unidad',
+          minPrice: it._minPrice || it.p,
+          chains: it._chains || [it.c]
+        });
+        combined.push({ product: prod, score: it._score || 20 });
+      });
+    }
+
+    if (combined.length === 0) {
+      const s = PriceSource.getSettings();
+      if (s.proxyBase && s.liveEnabled) {
         const digits = q.replace(/\D/g, '');
         const adHoc = createAdHocProduct(q, digits.length === 13 ? digits : '');
         compareProduct(adHoc);
@@ -179,26 +193,31 @@
       return;
     }
 
-    if (matches.length === 1 || matches[0].score >= 40) {
-      compareProduct(matches[0].product.id);
+    // Solo abrir directo si hay una única opción; si hay varias, el usuario elige
+    if (combined.length === 1) {
+      compareProduct(combined[0].product.id);
       return;
     }
-    renderPicker(q, matches);
+    renderPicker(q, combined.slice(0, 12));
   }
 
   function renderPicker(query, matches) {
     showView('view-product');
     $('#productResult').innerHTML = `
-      <div class="section-title">Resultados para «${esc(query)}» · selecciona el producto exacto</div>
+      <div class="section-title">Hemos encontrado ${matches.length} opciones para «${esc(query)}» · elige el producto exacto</div>
       <div class="picker-grid">
         ${matches.map(m => {
           const p = m.product;
-          const tag = p.brandType === 'fabricante'
-            ? '<span class="tag tag-fab">Marca de fabricante</span>'
-            : '<span class="tag tag-mdd">Genérico · marca blanca</span>';
-          const sub = p.brandType === 'fabricante'
-            ? `${esc(p.brand)} · ${esc(p.format)}`
-            : `Equivalente de marca propia por cadena · ${esc(p.format)}`;
+          const tag = p.adHoc
+            ? '<span class="tag tag-fab">Precio actualizado</span>'
+            : (p.brandType === 'fabricante'
+              ? '<span class="tag tag-fab">Marca de fabricante</span>'
+              : '<span class="tag tag-mdd">Genérico · marca blanca</span>');
+          const sub = p.adHoc
+            ? `${p.brand ? esc(p.brand) + ' · ' : ''}${esc(p.format)}${p.minPrice ? ' · desde ' + fmt(p.minPrice) : ''}`
+            : (p.brandType === 'fabricante'
+              ? `${esc(p.brand)} · ${esc(p.format)}`
+              : `Equivalente de marca propia por cadena · ${esc(p.format)}`);
           return `<button type="button" class="picker-card" data-product="${esc(p.id)}">
             <div class="pc-main">
               <div class="pc-title">${esc(p.name)}</div>
@@ -208,8 +227,7 @@
           </button>`;
         }).join('')}
       </div>
-      <p class="checked-line">💡 Si buscas <b>una marca concreta</b>, elige la tarjeta «Marca de fabricante»: se comparará esa misma marca en todas las cadenas.
-      Si buscas <b>lo más barato en marca blanca</b>, elige el genérico y homologaremos la marca propia de cada cadena.</p>`;
+      <p class="checked-line">💡 Tu búsqueda coincide con varias variantes o formatos. Selecciona la opción exacta que quieres comparar entre supermercados.</p>`;
     $$('.picker-card').forEach(btn => btn.addEventListener('click', () => {
       compareProduct(btn.dataset.product);
     }));
@@ -307,8 +325,9 @@
       const barPct = Math.max(8, Math.round(r.price / maxPrice * 100));
       const flag = i === 0 ? '<span class="pr-flag best">MEJOR PRECIO</span>'
         : (r === res.worst ? '<span class="pr-flag worst">MÁS CARO</span>' : '');
+      const isLiveRow = r.source === 'live';
       return `
-      <div class="price-row ${i === 0 ? 'is-best' : ''}">
+      <div class="price-row ${i === 0 ? 'is-best' : ''} ${isLiveRow ? '' : 'is-stale'}">
         <div class="pr-rank">${i + 1}</div>
         <div class="pr-main">
           <div class="pr-chain">
@@ -322,9 +341,9 @@
           <span class="amount">${fmt(r.price)}</span>
           ${unit ? `<span class="unit">${esc(unit.text)}</span>` : ''}
         </div>
-        <div class="src">
-          <span class="src-dot ${r.source}" title="${r.source === 'live' ? 'Precio actualizado desde la cadena' : 'Precio estimado del catálogo'}"></span>
-          <span class="src-label">${r.source === 'live' ? 'ACTUALIZADO' : 'ESTIMADO'}</span>
+        <div class="src ${isLiveRow ? 'is-live' : 'is-stale'}">
+          <span class="src-dot ${isLiveRow ? 'live' : 'demo'}" title="${isLiveRow ? 'Precio actualizado desde la cadena' : 'Precio no actualizado'}"></span>
+          <span class="src-label">${isLiveRow ? 'Actualizado' : 'No actualizado'}</span>
         </div>
       </div>`;
     }).join('');
@@ -648,7 +667,8 @@
                 ${row.cells.map(c => {
                   if (c.status === 'ok') {
                     const isBest = Math.abs(c.price - bestPrice) < 1e-9;
-                    return `<td class="ok ${isBest ? 'best' : ''}">${fmt(c.price)}<span class="brandline">${esc(c.brand)}</span></td>`;
+                    const staleTag = c.source !== 'live' ? '<span class="stale-tag">No actualizado</span>' : '';
+                    return `<td class="ok ${isBest ? 'best' : ''}">${fmt(c.price)}<span class="brandline">${esc(c.brand)}</span>${staleTag}</td>`;
                   }
                   return `<td class="na" title="${esc(c.note || 'No disponible')}">No disp.</td>`;
                 }).join('')}

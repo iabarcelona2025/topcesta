@@ -173,29 +173,44 @@ const PriceSource = (() => {
     };
   }
 
-  /* Búsqueda libre en el catálogo diario actualizado (cuando no está en PRODUCTS) */
+  /* Búsqueda inteligente en el catálogo diario actualizado (agrupa variantes por nombre + formato) */
   function searchSnapshot(query, limit) {
     if (!snapshot || !snapshot.items || !snapshot.items.length) return [];
     const tokens = norm(query).split(' ').filter(t => t.length >= 2);
     if (!tokens.length) return [];
 
-    const max = limit || 6;
-    const scored = [];
-    const seenNames = new Set();
+    const max = limit || 12;
+    const grouped = new Map();
 
     Object.keys(snapshotByChain).forEach(chainId => {
       snapshotByChain[chainId].forEach(it => {
         if (!tokens.every(t => it._norm.indexOf(t) !== -1)) return;
-        const key = norm(it.n);
-        if (seenNames.has(key)) return;
-        seenNames.add(key);
-        const score = tokens.length * 10 + (it._norm.startsWith(tokens[0]) ? 5 : 0);
-        scored.push({ item: it, score });
+        const key = norm(it.n + ' ' + (it.u || ''));
+        let entry = grouped.get(key);
+        if (!entry) {
+          const score = tokens.length * 10 + (it._norm.startsWith(tokens[0]) ? 5 : 0);
+          entry = {
+            item: it,
+            chains: new Set([chainId]),
+            minPrice: it.p,
+            score
+          };
+          grouped.set(key, entry);
+        } else {
+          entry.chains.add(chainId);
+          if (it.p < entry.minPrice) entry.minPrice = it.p;
+        }
       });
     });
 
-    scored.sort((a, b) => b.score - a.score || a.item.p - b.item.p);
-    return scored.slice(0, max).map(s => s.item);
+    const list = Array.from(grouped.values()).map(g => Object.assign({}, g.item, {
+      _chains: Array.from(g.chains),
+      _minPrice: g.minPrice,
+      _score: g.score + (g.chains.length > 1 ? 8 : 0)
+    }));
+
+    list.sort((a, b) => b._score - a._score || a._minPrice - b._minPrice);
+    return list.slice(0, max);
   }
 
   /* Construye los parámetros de consulta para el proxy (marca exacta o MDD) */

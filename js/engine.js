@@ -40,26 +40,27 @@ const Engine = (() => {
       return [{ product: PRODUCT_BY_EAN[digits].product, score: 1000, byEan: true, scannedChain: PRODUCT_BY_EAN[digits].chainId }];
     }
 
-    const tokens = q.split(' ');
+    const tokens = q.split(' ').filter(t => t.length >= 2);
     const results = [];
     PRODUCTS.forEach(p => {
       const haystack = normalize([
         p.name, p.brand || '', p.baseName || '', p.format || '', p.category || '',
         (p.keywords || []).join(' ')
       ].join(' '));
-      let score = 0;
+      const eanPartial = digits.length >= 8 && p.ean && p.ean.indexOf(digits) === 0;
+      const allTokensMatch = tokens.length > 0 && tokens.every(t => haystack.indexOf(t) !== -1);
+      if (!allTokensMatch && !eanPartial) return;
+
+      let score = eanPartial ? 50 : 0;
       tokens.forEach(t => {
-        if (t.length < 2) return;
         if (haystack.indexOf(t) !== -1) score += 10;
         if (p.brand && normalize(p.brand).indexOf(t) !== -1) score += 6;
         if (normalize(p.name).indexOf(t) !== -1) score += 4;
       });
-      // EAN parcial (primeros dígitos)
-      if (digits.length >= 8 && p.ean && p.ean.indexOf(digits) === 0) score += 50;
       if (score >= 10) results.push({ product: p, score });
     });
     results.sort((a, b) => b.score - a.score);
-    return results.slice(0, 6);
+    return results.slice(0, 12);
   }
 
   /* ---------- Precio por unidad (€/L, €/kg, €/100 g, €/lavado…) ---------- */
